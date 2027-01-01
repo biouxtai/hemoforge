@@ -1,0 +1,140 @@
+namespace recovery
+
+/// Birth is an oracle ID, never an engine identifier.
+@derive(Copy)
+priv struct Oracle {
+    priv birth: u64 = 0
+    priv births: u64 = 0
+    priv held: u64 = 0
+    priv queued: u64 = 0
+}
+
+priv linear struct State {
+    priv pool: hemoforge_ecs.identity.Pool
+    priv active: Option<hemoforge_ecs.identity.Reference>
+    priv command: Option<Pending>
+    priv model: Oracle
+}
+
+priv fn state(mode: bool) -> State fails { hemoforge_ecs.identity.Fault } {
+    State { pool: fresh(mode,1,2)?, active: .None, command: .None, model: Oracle {} }
+}
+
+priv fn clean(move v: State) {
+    let State { pool, active, command, .. } = move v
+    hemoforge_ecs.identity.shutdown(move pool)
+    if move command is .Some(q) { cancel(move q) }
+    if move active is .Some(r) { hemoforge_ecs.identity.drop_ref(move r) }
+}
+
+priv fn check_ref(v: State, other: State, r: hemoforge_ecs.identity.Reference, id: u64) {
+    assert id != 0
+    let read = try v.pool.read(r)
+    if id == v.model.birth {
+        assert read is .Ok(tag) && tag == id
+    } else { assert read is .Err(.Stale) }
+    assert (try other.pool.read(r)) is .Err(.Foreign)
+}
+
+priv fn inspect(v: State, other: State) {
+    let s = hemoforge_ecs.identity.scan()
+    if v.model.birth == 0 {
+        assert v.pool.len() == 0
+    } else {
+        assert v.pool.len() == 1
+        assert v.pool.read_next(mut s) == .Some(v.model.birth)
+    }
+    assert v.pool.read_next(mut s) is .None
+    let n: u64 = 0
+    if v.active is .Some(r) {
+        check_ref(v,other,r,v.model.held)
+        n += 1
+    } else { assert v.model.held == 0 }
+    if v.command is .Some(q) {
+        check_ref(v,other,q.target,v.model.queued)
+        n += 1
+    } else { assert v.model.queued == 0 }
+    assert v.pool.outstanding() == n
+}
+
+priv fn step(mut v: State, mut other: State, op: u64, id: u64, mode: bool) fails { hemoforge_ecs.identity.Fault } {
+    let birth = v.model.birth
+    if op == 0 {
+        let result = try v.pool.insert(id)
+        if birth == 0 && v.model.births < 2 {
+            assert result.is_ok()
+            v.model.birth = id
+            v.model.births += 1
+        } else { assert result is .Err(.Full) }
+    } else if op == 1 && v.model.held == 0 && birth != 0 {
+        let r = first(mut v.pool)?
+        let old = std.mem.replace(mut v.active,.Some(move r))
+        if move old is .Some(h) {
+            hemoforge_ecs.identity.drop_ref(move h)
+            assert false
+        }
+        v.model.held = birth
+    } else if op == 2 {
+        let old = std.mem.replace(mut v.active,.None)
+        if move old is .Some(h) { hemoforge_ecs.identity.drop_ref(move h) }
+        v.model.held = 0
+    } else if op == 3 && v.model.queued == 0 && birth != 0 {
+        let q = Pending { target: first(mut v.pool)? }
+        let old = std.mem.replace(mut v.command,.Some(move q))
+        if move old is .Some(x) {
+            cancel(move x)
+            assert false
+        }
+        v.model.queued = birth
+    } else if op >= 4 && op <= 6 {
+        let pending = std.mem.replace(mut v.command,.None)
+        if move pending is .Some(q) {
+            if op == 4 { cancel(move q) }
+            else if op == 5 {
+                let result = try commit(mut v.pool,move q)
+                if birth == v.model.queued {
+                    assert result.is_ok()
+                    v.model.birth = 0
+                } else { assert result is .Err(.Stale) }
+            } else {
+                assert (try commit(mut other.pool,move q)) is .Err(.Foreign)
+            }
+        }
+        v.model.queued = 0
+    } else if op == 7 {
+        let s = hemoforge_ecs.identity.scan()
+        let tag = v.pool.remove_next(mut s)?
+        if birth == 0 { assert tag is .None } else { assert tag == .Some(birth) }
+        v.model.birth = 0
+    } else if op == 8 {
+        clean(std.mem.replace(mut v,state(mode)?))
+    }
+    inspect(v,other)
+    inspect(other,v)
+}
+
+priv fn run_trace(mode: bool, code: u64, seed: u64, tiny: bool) fails { hemoforge_ecs.identity.Fault } {
+    let a = state(mode)?
+    defer clean(move a)
+    let b = state(mode)?
+    defer clean(move b)
+    let digits = code
+    let rng = std.rand.seeded(seed)
+    let count: u64 = if tiny { 4 } else { 256 }
+    for i in 1..=count {
+        let action = if tiny { digits % 9 } else { rng.range_u64(0,18) }
+        digits /= 9
+        if action < 9 { step(mut a,mut b,action,i,mode)? }
+        else { step(mut b,mut a,action - 9,i,mode)? }
+    }
+}
+
+test "two world histories"(seed: u64) {
+    for mode in [true,false] { run_trace(mode,0,seed,false)? }
+}
+
+test "bounded exhaustive histories" {
+    for mode in [true,false] {
+        for code in 0..6561 { run_trace(mode,code,0,true)? }
+    }
+}

@@ -1,0 +1,7 @@
+namespace reject
+priv fn pair(mut a: lab.World<lab.End>, mut b: lab.World<lab.End>) {
+    a.flush()
+    b.flush()
+    ()
+}
+pub fn conflict(mut w: lab.World<lab.End>) { pair(mut w,mut w) }

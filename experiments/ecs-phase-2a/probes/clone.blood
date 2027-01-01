@@ -1,0 +1,5 @@
+namespace reject
+pub fn clone_world(w: lab.World<lab.End>) {
+    let copy = w.clone()
+    lab.close(move copy)
+}

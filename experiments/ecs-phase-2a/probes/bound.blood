@@ -1,0 +1,6 @@
+namespace reject
+pub trait Select<T: std.Storable> { fn takes(p: Self, value: T) }
+pub struct Head {}
+impl Select<u64> for Head {
+    fn takes(p: Head, value: u64) {}
+}

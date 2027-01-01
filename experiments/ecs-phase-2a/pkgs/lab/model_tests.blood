@@ -1,0 +1,112 @@
+namespace lab
+
+/// Each birth gets a fresh model record forever. The oracle has no slot reuse,
+/// reverse maps, generations or path traversal. Queue entries name birth records.
+@derive(Copy)
+priv struct Expected {
+    pub id: Entity
+    pub live: bool = true
+    pub a: Option<u64> = .None
+    pub b: Option<bool> = .None
+}
+
+test "multi slot differential trace"(seed: u64) {
+    let layouts = [Layout.Packed,Layout.Aligned,Layout.Keyed,Layout.Generated]
+    for driver in layouts {
+        for probe in layouts {
+            // Replay identical births and edits for every ordered layout pair.
+            let rng = std.rand.seeded(seed)
+            let list: Link<u64,Link<bool,End>> = add(driver,add(probe,End {}))
+            let scope_ids = realm(16)?
+            defer finish(move scope_ids)
+            let w = open(mut scope_ids,move list,0,8)?
+            defer close(move w)
+            let a = Head {}
+            let b = Tail { path: a }
+            let model: Vec<Expected> = []
+            let queue: Vec<u64> = []
+            let count: u64 = 0
+            let writes: u64 = 0
+            for step in 1..=384 {
+                let op = rng.range_u64(0,10)
+                let i = rng.range_u64(0,model.len())
+                if count == 0 || op == 0 {
+                    if count < 8 {
+                        model.push(Expected { id: w.spawn()? })
+                        count += 1
+                    } else {
+                        assert (try w.spawn()) is .Err(Fault.Full)
+                    }
+                } else if op == 9 {
+                    let removed: u64 = 0
+                    for j in queue {
+                        if model[j].live {
+                            model[j].live = false
+                            count -= 1
+                            removed += 1
+                        }
+                    }
+                    queue.clear()
+                    assert w.flush() == removed
+                } else {
+                    // Half of the selections favor the latest birth to keep churn high.
+                    if rng.next() % 2 == 0 { i = model.len() - 1 }
+                    let r = model[i]
+                    if op == 1 {
+                        assert w.despawn(r.id) == r.live
+                        if r.live {
+                            model[i].live = false
+                            count -= 1
+                        }
+                    } else if op == 2 {
+                        let accept = r.live && queue.len() < 8
+                        assert w.defer_remove(r.id) == accept
+                        if accept { queue.push(i) }
+                    } else if op == 3 {
+                        let old = w.remove(a,r.id)
+                        if r.live { assert old == r.a } else { assert old is .None }
+                        model[i].a = .None
+                    } else if op == 4 {
+                        let old = w.remove(b,r.id)
+                        if r.live { assert old == r.b } else { assert old is .None }
+                        model[i].b = .None
+                    } else if op <= 6 {
+                        let answer = w.put(a,r.id,step)
+                        if r.live {
+                            assert answer is .Ok(prev) && prev == r.a
+                            model[i].a = .Some(step)
+                            writes += 1
+                        } else { assert answer is .Err(rejected) && rejected == step }
+                    } else {
+                        let flag = step % 2 == 0
+                        let answer = w.put(b,r.id,flag)
+                        if r.live {
+                            assert answer is .Ok(prev) && prev == r.b
+                            model[i].b = .Some(flag)
+                            writes += 1
+                        } else { assert answer is .Err(rejected) && rejected == flag }
+                    }
+                }
+                assert w.valid() && w.version() == writes
+                assert w.pending.len() == queue.len()
+                for j in 0..queue.len() { assert w.pending[j] == model[queue[j]].id }
+                let sum: u64 = 0
+                for r in model {
+                    assert w.alive(r.id) == r.live
+                    if r.live {
+                        assert w.get(a,r.id).cloned() == r.a
+                        assert w.get(b,r.id).cloned() == r.b
+                        if r.b == .Some(true) { sum += r.a.unwrap_or(0) }
+                    } else {
+                        assert w.get(a,r.id) is .None && w.get(b,r.id) is .None
+                    }
+                }
+                let actual: u64 = 0
+                w.each(a) { move id, n =>
+                    if w.get(b,id) is .Some(flag) && flag { actual += n }
+                }
+                assert actual == sum
+            }
+        }
+    }
+}

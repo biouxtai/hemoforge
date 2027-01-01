@@ -1,0 +1,35 @@
+namespace hemoforge_math
+
+/// Right-handed local pose. Invalid rotations fall back to identity.
+@derive(Copy)
+pub struct Pose {
+    pub translation: math.Vec3 = math.Vec3.ZERO
+    pub rotation: math.Quat = math.Quat.IDENTITY
+    pub scale: math.Vec3 = math.Vec3.ONE
+}
+
+pub fn Pose.matrix(p: Pose) -> math.Mat4 {
+    math.Mat4.from_scale_rotation_translation(p.scale, p.rotation.normalize_or_identity(), p.translation)
+}
+
+test "basis and TRS" {
+    assert math.Vec3.X.cross(math.Vec3.Y).dot(math.Vec3.Z) == 1.0
+    assert math.Vec3.ZERO.try_normalize() is .None
+    let m = Pose { translation: math.Vec3.X, scale: math.Vec3.ONE.scale(2.0) }.matrix()
+    assert m.transform_point3(math.Vec3.X).x == 3.0
+    assert m.try_inverse().unwrap_or(math.Mat4.IDENTITY).transform_point3(math.Vec3.X).x == 0.0
+    assert math.Mat4.from_scale(math.Vec3.ZERO).try_inverse() is .None
+}
+
+test "quarter turn and inverse properties" {
+    assert math.Vec2.new(3.0,4.0).length() == 5.0
+    assert math.Vec4.new(1.0,2.0,2.0,0.0).length() == 3.0
+    let q = math.Quat.from_axis_angle(math.Vec3.Z,1.57079632679)
+    let r = math.Mat3.from_quat(q)
+    assert r.mul_vec3(math.Vec3.X).sub(math.Vec3.Y).length() < 0.00001
+    for i in 1..100 {
+        let m = math.Mat3.from_rotation_z(i.to_f32())
+        let .Some(inv) = m.try_inverse() else { fail NotFound {} }
+        assert inv.mul(m).mul_vec3(math.Vec3.X).sub(math.Vec3.X).length() < 0.00001
+    }
+}

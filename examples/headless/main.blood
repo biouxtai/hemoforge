@@ -1,0 +1,69 @@
+namespace headless
+
+@derive(Copy)
+priv struct Body {
+    pub velocity: Option<math.Vec3> = .None
+    pub frozen: bool = false
+}
+
+priv struct Stats {
+    pub messages: hemoforge_ecs.Messages<u64> = hemoforge_ecs.Messages.new(16)
+    pub ticks: u64 = 0
+    pub stopped: bool = false
+}
+
+
+priv fn install(mut w: hemoforge_ecs.World<hemoforge_transform.Node<Body>,Stats>) { w.resources = Stats {} }
+priv fn start(mut w: hemoforge_ecs.World<hemoforge_transform.Node<Body>,Stats>) { assert w.resources.messages.send(1) }
+
+priv fn integrate(mut w: hemoforge_ecs.World<hemoforge_transform.Node<Body>,Stats>) {
+    w.query({ n => !n.data.frozen && n.data.velocity is .Some(_) }, { n =>
+        if n.data.velocity is .Some(v) {
+            n.local.translation = n.local.translation.add(v)
+        }
+    })
+    assert w.resources.messages.send(1)
+}
+
+priv fn receive(mut w: hemoforge_ecs.World<hemoforge_transform.Node<Body>,Stats>) {
+    for value in w.resources.messages.drain() { w.resources.ticks += value }
+    w.flush()
+}
+
+priv fn stop(mut w: hemoforge_ecs.World<hemoforge_transform.Node<Body>,Stats>) { w.resources.stopped = true }
+
+priv fn replay() -> str fails { hemoforge_core.Error } {
+    let w: hemoforge_ecs.World<hemoforge_transform.Node<Body>,Stats> = hemoforge_ecs.World.new(1,32,Stats {})
+    let app = hemoforge_app.App.new(move w)
+    app.install(1,[],install)?
+    app.add(hemoforge_app.START,start)?
+    app.add(hemoforge_app.FIXED,integrate)?
+    app.add(hemoforge_app.UPDATE,receive)?
+    app.add(hemoforge_app.STOP,stop)?
+    app.start()?
+    let p = hemoforge_math.Pose { translation: math.Vec3.X }
+    let root = app.state.spawn(hemoforge_transform.Node.new(Body {},p))?
+    let body = Body { velocity: .Some(math.Vec3.X) }
+    let child = app.state.spawn(hemoforge_transform.Node.new(body,p))?
+    let temp = app.state.spawn(hemoforge_transform.Node.new(Body {},p))?
+    hemoforge_transform.attach(mut app.state,child,.Some(root))?
+    app.state.defer_remove(temp)?
+    let clock = hemoforge_time.Clock { step: 10000000 }
+    for _ in 0..4 {
+        hemoforge.frame(mut app,mut clock,15000000)?
+        hemoforge_transform.propagate(mut app.state)?
+    }
+    app.run(hemoforge_app.STOP)?
+    let .Some(n) = app.state.get(child) else { fail .Invalid }
+    if !app.state.valid() || !app.state.resources.stopped { fail .Conflict }
+    "entities=${app.state.len()} x=${n.matrix().w_axis.x} messages=${app.state.resources.ticks} ns=${clock.elapsed}\n"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, hemoforge_core.Error } {
+    std.sys.Stdio.write_out(replay()?)?
+}
+
+test "headless replay" {
+    assert replay()? == replay()?
+    assert replay()? == "entities=2 x=8.0 messages=7 ns=60000000\n"
+}

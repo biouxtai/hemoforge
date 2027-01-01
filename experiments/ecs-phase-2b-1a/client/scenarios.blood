@@ -1,0 +1,220 @@
+namespace recovery
+
+priv fn fresh(directory: bool, capacity: u64, limit: u64) -> hemoforge_ecs.identity.Pool fails { hemoforge_ecs.identity.Fault } {
+    let ids = hemoforge_ecs.identity.issuer(1)?
+    defer hemoforge_ecs.identity.finish(move ids)
+    hemoforge_ecs.identity.pool(mut ids,capacity,2,limit,directory)?
+}
+
+priv fn first(mut p: hemoforge_ecs.identity.Pool) -> hemoforge_ecs.identity.Reference fails { hemoforge_ecs.identity.Fault } {
+    let s = hemoforge_ecs.identity.scan()
+    let .Some(r) = p.recover(mut s)? else { fail .Stale }
+    move r
+}
+
+priv linear struct Pending { priv target: hemoforge_ecs.identity.Reference }
+
+priv fn cancel(move q: Pending) {
+    let Pending { target } = move q
+    hemoforge_ecs.identity.drop_ref(move target)
+}
+
+priv fn commit(mut p: hemoforge_ecs.identity.Pool, move q: Pending) fails { hemoforge_ecs.identity.Fault } {
+    defer cancel(move q)
+    p.remove(q.target)?
+}
+
+priv fn refused(move result: Result<hemoforge_ecs.identity.Reference,hemoforge_ecs.identity.Fault>, expected: hemoforge_ecs.identity.Fault) {
+    match move result {
+        .Ok(r) => {
+            hemoforge_ecs.identity.drop_ref(move r)
+            assert false
+        }
+        .Err(e) => assert e == expected
+    }
+}
+
+test "recover sole birth and retire while saturated" {
+    for mode in [true,false] {
+        let p = fresh(mode,1,1)?
+        defer hemoforge_ecs.identity.shutdown(move p)
+        p.insert(8)?
+        hemoforge_ecs.identity.drop_ref(first(mut p)?)
+        assert p.outstanding() == 0 && p.len() == 1
+        assert (try p.insert(9)) is .Err(.Full)
+        let old = first(mut p)?
+        defer hemoforge_ecs.identity.drop_ref(move old)
+        refused(try first(mut p),.Exhausted)
+        let s = hemoforge_ecs.identity.scan()
+        assert p.remove_next(mut s)? == .Some(8)
+        p.insert(9)?
+        assert (try p.remove(old)) is .Err(.Stale)
+        refused(try p.retain(old),.Stale)
+        let again = hemoforge_ecs.identity.scan()
+        assert p.remove_next(mut again)? == .Some(9)
+        assert (try p.insert(10)) is .Err(.Full)
+        assert p.len() == 0
+    }
+}
+
+test "recover rejected and canceled targets" {
+    for mode in [true,false] {
+        let p = fresh(mode,2,2)?
+        defer hemoforge_ecs.identity.shutdown(move p)
+        let other = fresh(mode,2,2)?
+        defer hemoforge_ecs.identity.shutdown(move other)
+        other.insert(11)?
+        p.insert(11)?
+        p.insert(12)?
+        let s = hemoforge_ecs.identity.scan()
+        let .Some(a) = p.recover(mut s)? else { fail hemoforge_ecs.identity.Fault.Invalid }
+        assert (try commit(mut other,Pending { target: move a })) is .Err(.Foreign)
+        let .Some(b) = p.recover(mut s)? else { fail hemoforge_ecs.identity.Fault.Invalid }
+        cancel(Pending { target: move b })
+        assert p.outstanding() == 0 && p.len() == 2 && other.len() == 1
+        assert (try p.insert(13)) is .Err(.Full)
+        let walk = hemoforge_ecs.identity.scan()
+        let .Some(x) = p.recover(mut walk)? else { fail hemoforge_ecs.identity.Fault.Invalid }
+        defer hemoforge_ecs.identity.drop_ref(move x)
+        let .Some(y) = p.recover(mut walk)? else { fail hemoforge_ecs.identity.Fault.Invalid }
+        defer hemoforge_ecs.identity.drop_ref(move y)
+        assert p.read(x)? == 11 && p.read(y)? == 12
+        p.remove(x)?
+        p.remove(y)?
+        p.insert(13)?
+        p.insert(14)?
+        assert (try p.remove(x)) is .Err(.Stale)
+        assert (try p.remove(y)) is .Err(.Stale)
+        assert p.len() == 2
+    }
+}
+
+test "camera targeting and commands across frames" {
+    for mode in [true,false] {
+        let p = fresh(mode,1,4)?
+        defer hemoforge_ecs.identity.shutdown(move p)
+        p.insert(7)?
+        let camera = first(mut p)?
+        defer hemoforge_ecs.identity.drop_ref(move camera)
+        let aim = p.retain(camera)?
+        defer hemoforge_ecs.identity.drop_ref(move aim)
+        for _ in 0..3 {
+            cancel(Pending { target: p.retain(aim)? })
+            assert p.read(camera)? == 7 && p.read(aim)? == 7
+        }
+        let duplicate = Pending { target: p.retain(aim)? }
+        defer cancel(move duplicate)
+        let work = Pending { target: p.retain(camera)? }
+        refused(try p.retain(camera),.Exhausted)
+        commit(mut p,move work)?
+        p.insert(8)?
+        assert (try p.read(camera)) is .Err(.Stale)
+        assert (try p.read(aim)) is .Err(.Stale)
+        assert (try p.remove(duplicate.target)) is .Err(.Stale)
+        let new_target = first(mut p)?
+        defer hemoforge_ecs.identity.drop_ref(move new_target)
+        assert p.read(new_target)? == 8
+    }
+}
+
+priv fn survivor(mode: bool) -> hemoforge_ecs.identity.Reference fails { hemoforge_ecs.identity.Fault } {
+    let p = fresh(mode,1,1)?
+    defer hemoforge_ecs.identity.shutdown(move p)
+    p.insert(1)?
+    first(mut p)?
+}
+
+test "shutdown and recreation" {
+    for mode in [true,false] {
+        let old = survivor(mode)?
+        defer hemoforge_ecs.identity.drop_ref(move old)
+        let p = fresh(mode,1,1)?
+        defer hemoforge_ecs.identity.shutdown(move p)
+        p.insert(1)?
+        refused(try p.retain(old),.Foreign)
+        assert (try p.remove(old)) is .Err(.Foreign)
+        assert p.len() == 1
+    }
+}
+
+priv fn observe(p: hemoforge_ecs.identity.Pool, r: view hemoforge_ecs.identity.Reference) -> u64 fails { hemoforge_ecs.identity.Fault } {
+    p.read(r)?
+}
+
+test "release order duplicate commit and retry cursor" {
+    for mode in [true,false] {
+        let p = fresh(mode,1,3)?
+        defer hemoforge_ecs.identity.shutdown(move p)
+        p.insert(17)?
+        let camera = first(mut p)?
+        let aim_result = try p.retain(camera)
+        hemoforge_ecs.identity.drop_ref(move camera)
+        let .Ok(aim) = aim_result else { fail hemoforge_ecs.identity.Fault.Invalid }
+        defer hemoforge_ecs.identity.drop_ref(move aim)
+        assert observe(p,aim)? == 17
+        let late = Pending { target: p.retain(aim)? }
+        let first_command = try p.retain(aim)
+        let s = hemoforge_ecs.identity.scan()
+        match move (try p.recover(mut s)) {
+            .Ok(value) => {
+                if move value is .Some(r) { hemoforge_ecs.identity.drop_ref(move r) }
+                assert false
+            }
+            .Err(e) => assert e == .Exhausted
+        }
+        cancel(move late)
+        let .Ok(x) = first_command else { fail hemoforge_ecs.identity.Fault.Invalid }
+        let retry = try p.recover(mut s)
+        let result = try commit(mut p,Pending { target: move x })
+        assert result.is_ok()
+        let .Ok(item) = retry else { fail hemoforge_ecs.identity.Fault.Invalid }
+        let .Some(y) = item else { fail hemoforge_ecs.identity.Fault.Invalid }
+        let inserted = try p.insert(18)
+        assert inserted.is_ok()
+        assert (try commit(mut p,Pending { target: move y })) is .Err(.Stale)
+        assert p.len() == 1 && p.outstanding() == 1
+    }
+}
+
+test "invalid limits preserve issuance" {
+    let ids = hemoforge_ecs.identity.issuer(1)?
+    defer hemoforge_ecs.identity.finish(move ids)
+    let limits: Vec<u64> = [0,4000001]
+    for limit in limits {
+        match move (try hemoforge_ecs.identity.pool(mut ids,1,2,limit,false)) {
+            .Ok(p) => {
+                hemoforge_ecs.identity.shutdown(move p)
+                assert false
+            }
+            .Err(e) => assert e == .Invalid
+        }
+    }
+    let p = hemoforge_ecs.identity.pool(mut ids,1,2,4000000,false)?
+    hemoforge_ecs.identity.shutdown(move p)
+}
+
+test "sparse scan skips holes and reaches all survivors" {
+    for mode in [true,false] {
+        let p = fresh(mode,5,1)?
+        defer hemoforge_ecs.identity.shutdown(move p)
+        for i in 1..=5 { p.insert(i)? }
+        let walk = hemoforge_ecs.identity.scan()
+        assert p.read_next(mut walk) == .Some(1)
+        assert p.remove_next(mut walk)? == .Some(2)
+        assert p.read_next(mut walk) == .Some(3)
+        assert p.remove_next(mut walk)? == .Some(4)
+        let s = hemoforge_ecs.identity.scan()
+        for i in 1..=3 {
+            let .Some(r) = p.recover(mut s)? else { fail hemoforge_ecs.identity.Fault.Invalid }
+            defer hemoforge_ecs.identity.drop_ref(move r)
+            assert p.read(r)? == 2 * i - 1
+            p.remove(r)?
+        }
+        assert p.len() == 0 && p.outstanding() == 0
+        let end = p.recover(mut s)?
+        if move end is .Some(r) {
+            hemoforge_ecs.identity.drop_ref(move r)
+            assert false
+        }
+    }
+}

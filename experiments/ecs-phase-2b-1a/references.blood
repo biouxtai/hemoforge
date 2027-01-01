@@ -1,0 +1,140 @@
+namespace hemoforge_ecs.identity
+
+/// Installed only into a disposable copy of the pinned identity namespace.
+pub linear struct Pool {
+    priv world: World
+    priv directory: bool
+    priv entries: Vec<Option<Handle>>
+    priv permits: Shared<u64>
+    priv limit: u64
+    priv tags: Vec<u64> = []
+}
+
+pub linear struct Reference {
+    priv target: Handle
+    priv permit: Shared<u64>
+}
+
+/// Iteration position only. It grants no authority over a particular birth.
+@derive(Copy)
+pub struct Scan { priv offset: u64 = 0 }
+pub fn scan() -> Scan { Scan {} }
+
+pub fn pool(mut ids: Issuer, capacity: u64, last: u64, limit: u64, directory: bool) -> Pool fails { Fault } {
+    if limit == 0 || limit > 4000000 { fail .Invalid }
+    let world = ids.issue(3,capacity,last)?
+    Pool { world: move world, directory, limit, entries: Vec.new_linear<Option<Handle>>(), permits: Shared.new(limit) }
+}
+
+priv fn dispose(move entry: Option<Handle>) {
+    if move entry is .Some(h) { release(move h) }
+}
+
+pub fn shutdown(move p: Pool) {
+    let Pool { world, entries, permits, .. } = move p
+    Vec.drain_with(move entries) { move e => dispose(move e) }
+    Shared.release(move permits)
+    close(move world)
+}
+
+pub fn drop_ref(move r: Reference) {
+    let Reference { target, permit } = move r
+    release(move target)
+    Shared.release(move permit)
+}
+
+pub fn Pool.len(p: Pool) -> u64 { p.world.len() }
+pub fn Pool.outstanding(p: Pool) -> u64 { p.permits.strong_count() - 1 }
+
+/// Opaque user data for the oracle and checksum. Never used for lookup.
+pub fn Pool.insert(mut p: Pool, tag: u64) fails { Fault } {
+    let h = p.world.spawn()?
+    let i = h.slot
+    if i == p.tags.len() { p.tags.push(tag) } else {
+        assert i < p.tags.len()
+        p.tags[i] = tag
+    }
+    if p.directory {
+        if i == p.entries.len() {
+            p.entries.push_linear(.Some(move h))
+        } else {
+            assert i < p.entries.len()
+            dispose(std.mem.replace(mut p.entries[i],.Some(move h)))
+        }
+    } else { release(move h) }
+}
+
+priv fn locate(p: Pool, start: u64) -> Option<u64> {
+    let i = start
+    while i < p.world.slots.len() {
+        if p.world.slots[i].live { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+pub fn Pool.read_next(p: Pool, mut s: Scan) -> Option<u64> {
+    let .Some(i) = locate(p,s.offset) else { return .None }
+    s.offset = i + 1
+    p.tags.get_cloned(i)
+}
+
+/// Only after a live slot check. Directory mode lends the canonical coordinates.
+priv fn target(p: Pool, i: u64) -> Handle {
+    assert i < p.world.slots.len() && p.world.slots[i].live
+    if p.directory {
+        assert i < p.entries.len()
+        if p.entries[i] is .Some(h) {
+            return Handle { source: h.source.share(), slot: h.slot, generation: h.generation }
+        }
+        assert false
+    }
+    Handle { source: p.world.source.share(), slot: i, generation: p.world.slots[i].generation }
+}
+
+/// Exclusive admission prevents two readers racing on the same remaining permit.
+priv fn acquire(mut p: Pool, i: u64) -> Reference fails { Fault } {
+    if p.outstanding() >= p.limit { fail .Exhausted }
+    Reference { target: target(p,i), permit: p.permits.share() }
+}
+
+pub fn Pool.recover(mut p: Pool, mut s: Scan) -> Option<Reference> fails { Fault } {
+    let .Some(i) = locate(p,s.offset) else { return .None }
+    let r = acquire(mut p,i)?
+    s.offset = i + 1
+    .Some(move r)
+}
+
+pub fn Pool.retain(mut p: Pool, r: Reference) -> Reference fails { Fault } {
+    p.world.validate(r.target)?
+    acquire(mut p,r.target.slot)?
+}
+
+pub fn Pool.read(p: Pool, r: Reference) -> u64 fails { Fault } {
+    p.world.validate(r.target)?
+    assert r.target.slot < p.tags.len()
+    p.tags[r.target.slot]
+}
+
+pub fn Pool.remove(mut p: Pool, r: Reference) fails { Fault } {
+    p.world.despawn(r.target)?
+    if p.directory {
+        let i = r.target.slot
+        assert i < p.entries.len()
+        dispose(std.mem.replace(mut p.entries[i],.None))
+    }
+}
+
+/// Owner-only destructive traversal. One temporary share, no external permit.
+pub fn Pool.remove_next(mut p: Pool, mut s: Scan) -> Option<u64> fails { Fault } {
+    let .Some(i) = locate(p,s.offset) else { return .None }
+    let h = target(p,i)
+    defer release(move h)
+    p.world.despawn(h)?
+    if p.directory {
+        assert i < p.entries.len()
+        dispose(std.mem.replace(mut p.entries[i],.None))
+    }
+    s.offset = i + 1
+    p.tags.get_cloned(i)
+}

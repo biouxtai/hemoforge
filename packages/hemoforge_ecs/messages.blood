@@ -1,0 +1,29 @@
+namespace hemoforge_ecs
+
+/// Single-consumer FIFO batches. The producer must handle backpressure.
+pub struct Messages<M> {
+    priv queue: Vec<M> = []
+    priv limit: hemoforge_core.Limit
+}
+
+pub fn Messages.new<M>(limit: hemoforge_core.Limit) -> Messages<M> {
+    Messages { limit }
+}
+
+pub fn Messages.send<M>(mut m: Messages<M>, move value: M) -> bool {
+    if m.queue.len() == m.limit { return false }
+    m.queue.push(move value)
+    true
+}
+
+pub fn Messages.drain<M: std.Storable>(mut m: Messages<M>) -> Vec<M> {
+    std.mem.take(mut m.queue)
+}
+
+test "ordered bounded messages" {
+    let m: Messages<u64> = Messages.new(2)
+    assert m.send(3) && m.send(4) && !m.send(5)
+    let values = m.drain()
+    assert values[0] == 3 && values[1] == 4
+    assert m.drain().is_empty()
+}

@@ -1,0 +1,9 @@
+namespace reject
+pub trait At<P> { fn index(s: Self, path: P) -> u64 }
+pub struct Link<T> { pub value: T }
+impl<T> At<bool> for Link<T> {
+    fn index(s: Link<T>, path: bool) -> u64 { 0 }
+}
+impl<T> At<u64> for Link<T> {
+    fn index(s: Link<T>, path: u64) -> u64 { 1 }
+}

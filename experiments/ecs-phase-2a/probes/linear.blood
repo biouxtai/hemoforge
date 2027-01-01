@@ -1,0 +1,2 @@
+namespace reject
+pub fn abandoned(move w: lab.World<lab.End>) {}

@@ -1,0 +1,7 @@
+namespace reject
+pub struct Fake {}
+impl lab.Stores for Fake {
+    fn unique(list: Fake) -> bool { true }
+    fn valid(list: Fake, live: [bool]) -> bool { true }
+    fn clear_slot(mut list: Fake, slot: u64) {}
+}

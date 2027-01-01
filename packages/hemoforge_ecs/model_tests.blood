@@ -1,0 +1,63 @@
+namespace hemoforge_ecs
+
+/// Enumerate every seven-action trace over spawn, remove, queue and flush.
+/// The oracle holds serial numbers only. It never consults a slot or generation.
+test "single slot bounded lifecycle model" {
+    for trace in 0..16384 {
+        let w: World<u64,u64> = World.new(1,1,0)
+        let live: u64 = 0
+        let queued: u64 = 0
+        let ids: Vec<Entity> = []
+        let code = trace
+        for step in 1..=7 {
+            let op = code % 4
+            code /= 4
+            if op == 0 {
+                if live == 0 {
+                    ids.push(w.spawn(step)?)
+                    live = step
+                } else {
+                    assert (try w.spawn(step)) is .Err(_)
+                }
+            } else if op == 1 && live != 0 {
+                assert w.despawn(ids[ids.len()-1]) == .Some(live)
+                live = 0
+            } else if op == 2 && live != 0 && queued == 0 {
+                w.defer_remove(ids[ids.len()-1])?
+                queued = live
+            } else if op == 3 {
+                w.flush()
+                if queued == live { live = 0 }
+                queued = 0
+            }
+            assert w.valid()
+            assert (w.len() == 0) == (live == 0)
+            for i in 0..ids.len() {
+                if i + 1 < ids.len() || live == 0 {
+                    assert w.get(ids[i]) is .None
+                } else {
+                    assert w.get(ids[i]) is .Some(v) && v == live
+                }
+            }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Row { pub a: Option<u64>, pub b: bool }
+
+test "replacement exclusion and unrelated data" {
+    let w: World<Row,u64> = World.new(1,4,0)
+    let other: World<Row,u64> = World.new(2,4,0)
+    let id = w.spawn(Row { a: .Some(1), b: true })?
+    other.spawn(Row { a: .None, b: false })?
+    assert other.get(id) is .None
+    w.spawn(Row { a: .Some(4), b: false })?
+    let before = w.version()
+    w.edit(id) { row => row.a = .Some(2) }?
+    assert w.version() != before
+    assert w.count { row => row.a == .Some(2) && row.b } == 1
+    w.query({ row => row.b }, { row => row.a = .None })
+    assert w.count { row => row.a is .None && row.b } == 1
+    assert w.count { row => !row.b && row.a == .Some(4) } == 1
+}

@@ -1,0 +1,6 @@
+Package { name: "hemoforge_transform", version: "0.1.0", deps: [
+    Dep { name: "math", source: .Blood }
+    Dep { name: "hemoforge_ecs" }
+    Dep { name: "hemoforge_math" }
+    Dep { name: "hemoforge_core" }
+] }

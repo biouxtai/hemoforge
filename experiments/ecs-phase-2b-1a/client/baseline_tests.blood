@@ -1,0 +1,47 @@
+namespace recovery
+
+priv fn full(mut w: hemoforge_ecs.identity.World) {
+    match move (try w.spawn()) {
+        .Ok(h) => {
+            hemoforge_ecs.identity.release(move h)
+            assert false
+        }
+        .Err(e) => assert e == .Full
+    }
+}
+
+priv linear struct Original { priv target: hemoforge_ecs.identity.Handle }
+
+priv fn discard_command(move p: Original) {
+    let Original { target } = move p
+    hemoforge_ecs.identity.release(move target)
+}
+
+priv fn apply_original(mut w: hemoforge_ecs.identity.World, move p: Original) fails { hemoforge_ecs.identity.Fault } {
+    defer discard_command(move p)
+    w.despawn(p.target)?
+}
+
+test "original sole handle release" {
+    let ids = hemoforge_ecs.identity.issuer(1)?
+    defer hemoforge_ecs.identity.finish(move ids)
+    let w = ids.issue(1,1,2)?
+    defer hemoforge_ecs.identity.close(move w)
+    hemoforge_ecs.identity.release(w.spawn()?)
+    assert w.len() == 1
+    full(mut w)
+}
+
+test "original command cleanup" {
+    let ids = hemoforge_ecs.identity.issuer(2)?
+    defer hemoforge_ecs.identity.finish(move ids)
+    let a = ids.issue(1,2,2)?
+    defer hemoforge_ecs.identity.close(move a)
+    let b = ids.issue(1,2,2)?
+    defer hemoforge_ecs.identity.close(move b)
+    let p = Original { target: a.spawn()? }
+    assert (try apply_original(mut b,move p)) is .Err(.Foreign)
+    discard_command(Original { target: a.spawn()? })
+    assert a.len() == 2 && b.len() == 0
+    full(mut a)
+}

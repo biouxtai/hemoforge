@@ -1,0 +1,288 @@
+namespace hemoforge_ecs.identity
+
+priv fn refused(move result: Result<World,Fault>, expected: Fault) {
+    match move result {
+        .Ok(w) => {
+            close(move w)
+            assert false
+        }
+        .Err(e) => assert e == expected
+    }
+}
+
+test "last serial and generation" {
+    match move (try issuer(0)) {
+        .Ok(ids) => {
+            finish(move ids)
+            assert false
+        }
+        .Err(e) => assert e == .Invalid
+    }
+    let ids = issuer(std.u64.MAX)?
+    defer finish(move ids)
+    ids.issued = std.u64.MAX - 1
+    refused(try ids.issue(0,0),.Invalid)
+    refused(try ids.issue(0,1000001),.Invalid)
+    refused(try ids.issue(0,1,0),.Invalid)
+    refused(try ids.issue(0,1,4294967296),.Invalid)
+    let w = ids.issue(0,1,1)?
+    defer close(move w)
+    let h = w.spawn()?
+    defer release(move h)
+    for _ in 0..3 {
+        refused(try ids.issue(0,1),.Exhausted)
+        assert ids.issued == std.u64.MAX
+        w.validate(h)?
+    }
+    w.despawn(h)?
+    assert (try w.despawn(h)) is .Err(.Stale)
+    assert w.retired == 1 && w.len() == 0
+    match move (try w.spawn()) {
+        .Ok(x) => {
+            release(move x)
+            assert false
+        }
+        .Err(e) => assert e == .Full
+    }
+}
+
+priv fn orphan() -> Handle fails { Fault } {
+    let ids = issuer(1)?
+    defer finish(move ids)
+    let w = ids.issue(3,1)?
+    defer close(move w)
+    w.spawn()?
+}
+
+test "same coordinates independent and recreated owners" {
+    let old = orphan()?
+    defer release(move old)
+    let ids = issuer(2)?
+    defer finish(move ids)
+    let a = ids.issue(3,1)?
+    defer close(move a)
+    let b = ids.issue(3,1)?
+    defer close(move b)
+    let other = issuer(1)?
+    defer finish(move other)
+    let c = other.issue(3,1)?
+    defer close(move c)
+    let x = a.spawn()?
+    defer release(move x)
+    let y = b.spawn()?
+    defer release(move y)
+    let z = c.spawn()?
+    defer release(move z)
+    assert a.label() == b.label() && b.label() == c.label()
+    assert x.slot == 0 && x.generation == 1
+    assert (try b.despawn(x)) is .Err(.Foreign)
+    assert (try b.despawn(z)) is .Err(.Foreign)
+    assert (try c.despawn(old)) is .Err(.Foreign)
+    a.validate(x)?
+    b.validate(y)?
+    c.validate(z)?
+}
+
+priv linear struct Pending {
+    priv target: Handle
+    priv payload: Vec<str>
+}
+
+priv fn queue(move target: Handle) -> Pending {
+    Pending { target: move target, payload: ["owned payload beyond the inline string threshold"] }
+}
+
+priv fn cancel(move p: Pending) {
+    let Pending { target, payload } = move p
+    assert payload.len() == 1 && payload[0].len() > 23
+    release(move target)
+}
+
+priv fn commit(mut w: World, move p: Pending) fails { Fault } {
+    defer cancel(move p)
+    w.despawn(p.target)?
+}
+
+test "deferred commit validates at use and drains ownership" {
+    let ids = issuer(2)?
+    defer finish(move ids)
+    let w = ids.issue(3,1,2)?
+    defer close(move w)
+    let pending = queue(w.spawn()?)
+    let result = try w.despawn(pending.target)
+    assert result.is_ok()
+    let next = try w.spawn()
+    assert (try commit(mut w,move pending)) is .Err(.Stale)
+    let .Ok(replacement) = next else { fail Fault.Invalid }
+    defer release(move replacement)
+    assert replacement.slot == 0 && replacement.generation == 2
+    let other = ids.issue(3,2)?
+    defer close(move other)
+    let foreign = queue(other.spawn()?)
+    assert (try commit(mut w,move foreign)) is .Err(.Foreign)
+    cancel(queue(other.spawn()?))
+    assert other.len() == 2
+    w.validate(replacement)?
+}
+
+priv fn pending_at_shutdown() -> Pending fails { Fault } {
+    let ids = issuer(1)?
+    defer finish(move ids)
+    let w = ids.issue(3,1)?
+    defer close(move w)
+    queue(w.spawn()?)
+}
+
+test "pending cancellation after shutdown" {
+    cancel(pending_at_shutdown()?)
+}
+
+@derive(Copy)
+priv struct Birth {
+    priv side: bool
+    priv live: bool = true
+    priv remaining: u64
+}
+
+priv struct History {
+    priv births: Vec<Birth> = []
+    priv left: Vec<u64> = []
+    priv right: Vec<u64> = []
+}
+
+priv fn inspect(w: World, side: bool, history: History, handles: Vec<Handle>) {
+    let live: u64 = 0
+    let spent: u64 = 0
+    assert handles.len() == history.births.len()
+    for i in 0..handles.len() {
+        let b = history.births[i]
+        let result = try w.validate(handles[i])
+        if side != b.side {
+            assert result is .Err(.Foreign)
+        } else if b.live {
+            assert result.is_ok()
+            live += 1
+        } else {
+            assert result is .Err(.Stale)
+            if b.remaining == 0 { spent += 1 }
+        }
+    }
+    assert w.len() == live && w.retired == spent
+    let available = if side { history.left.len() } else { history.right.len() }
+    assert w.free.len() == available
+    assert w.slots.len() == live + spent + available
+    for i in 0..w.free.len() {
+        let j = w.free[i]
+        assert j < w.slots.len() && !w.slots[j].live && w.slots[j].generation > 0
+        for k in 0..i { assert w.free[k] != j }
+    }
+}
+
+priv fn step_world(mut w: World, side: bool, mut births: Vec<Birth>, mut available: Vec<u64>,
+    mut handles: Vec<Handle>, capacity: u64, remove: bool, pick: u64) fails { Fault } {
+    if remove && births.len() > 0 {
+        let i = pick % births.len()
+        if capacity == 1 {
+            for j in 0..births.len() {
+                if births[j].side == side { i = j }
+            }
+        }
+        let result = try w.despawn(handles[i])
+        if births[i].side != side {
+            assert result is .Err(.Foreign)
+        } else if !births[i].live {
+            assert result is .Err(.Stale)
+        } else {
+            assert result.is_ok()
+            births[i].live = false
+            if births[i].remaining > 0 { available.push(i) }
+        }
+    } else if !remove {
+        let used: u64 = 0
+        for b in births {
+            if b.side == side && (b.live || b.remaining == 0) { used += 1 }
+        }
+        if used == capacity {
+            match move (try w.spawn()) {
+                .Ok(h) => {
+                    release(move h)
+                    assert false
+                }
+                .Err(e) => assert e == .Full
+            }
+        } else {
+            let remaining = if available.try_pop() is .Some(i) { births[i].remaining - 1 } else { 1 }
+            handles.push_linear(w.spawn()?)
+            births.push(Birth { side, remaining })
+        }
+    }
+}
+
+priv fn trace(code: u64, seed: u64, tiny: bool) fails { Fault } {
+    let ids = issuer(2)?
+    defer finish(move ids)
+    let cap: u64 = if tiny { 1 } else { 4 }
+    let a = ids.issue(3,cap,2)?
+    defer close(move a)
+    let b = ids.issue(3,cap,2)?
+    defer close(move b)
+    let handles = Vec.new_linear<Handle>()
+    defer Vec.drain_with(move handles) { move h => release(move h) }
+    let history = History {}
+    let rng = std.rand.seeded(seed)
+    let digits = code
+    let length: u64 = if tiny { 6 } else { 128 }
+    for _ in 0..length {
+        let op = if tiny { digits % 4 } else { rng.range_u64(0,4) }
+        digits /= 4
+        let pick = if tiny { 0 } else { rng.range_u64(0,65536) }
+        if op < 2 {
+            step_world(mut a,true,mut history.births,mut history.left,mut handles,cap,op == 1,pick)?
+        } else {
+            step_world(mut b,false,mut history.births,mut history.right,mut handles,cap,op == 3,pick)?
+        }
+        inspect(a,true,history,handles)
+        inspect(b,false,history,handles)
+    }
+}
+
+test "birth history traces"(seed: u64) { trace(0,seed,false)? }
+
+test "tiny exhaustive actions" {
+    for code in 0..4096 { trace(code,0,true)? }
+}
+
+test "live token equality" {
+    let a = std.tasks.CancelSource.new()
+    let b = a.share()
+    let c = std.tasks.CancelSource.new()
+    assert a.token() == b.token()
+    std.tasks.CancelSource.close(move a)
+    assert b.token() != c.token()
+    std.tasks.CancelSource.close(move b)
+    std.tasks.CancelSource.close(move c)
+}
+
+test "wrapping labels with zero taken elsewhere" {
+    let ids = issuer(1)?
+    let attempt = try ids.issue(1,1)
+    finish(move ids)
+    let .Ok(a) = attempt else { fail Fault.Invalid }
+    defer close(move a)
+    let x = a.spawn()?
+    defer release(move x)
+    // Two-bit external counter. Other consumers take 2, 3 and 0.
+    let label: u64 = 1
+    for _ in 0..3 { label = (label + 1) % 4 }
+    assert label == 0
+    let fresh = issuer(1)?
+    defer finish(move fresh)
+    let b = fresh.issue((label + 1) % 4,1)?
+    defer close(move b)
+    let y = b.spawn()?
+    assert a.label() == b.label() && x.slot == y.slot && x.generation == y.generation
+    assert (try b.despawn(x)) is .Err(.Foreign)
+    commit(mut b,queue(move y))?
+    assert b.len() == 0 && a.len() == 1
+    a.validate(x)?
+}

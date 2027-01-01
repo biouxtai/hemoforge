@@ -1,0 +1,17 @@
+namespace eclipse
+
+@derive(Copy)
+pub struct Shield { pub strength: u64 }
+
+@derive(Copy)
+pub struct Charge { pub amount: u64 }
+pub service Sky { fn charge() -> Charge }
+pub layer Sky.Night: Sky { fn charge() -> Charge { Charge { amount: 6 } } }
+
+pub fn register<N>(mode: lab.Layout, move rest: N) -> lab.Link<Shield,N> {
+    lab.add(mode,move rest)
+}
+
+pub fn protect<L,P: lab.Select<Shield,L>>(mut w: lab.World<L>, path: P, id: lab.Entity) -> bool needs { Sky } {
+    w.put(path,id,Shield { strength: Sky.charge().amount }) is .Ok(_)
+}

@@ -1,0 +1,14 @@
+namespace sun
+@derive(Copy, Eq)
+pub struct SunlightSensitivity { pub level: u64 }
+
+pub fn register<N>(mode: lab.Layout, move tail: N) -> lab.Link<SunlightSensitivity,N> {
+    lab.add(mode,move tail)
+}
+
+pub fn shade<L,P: lab.Select<SunlightSensitivity,L>>(mut w: lab.World<L>, path: P, id: lab.Entity) -> bool {
+    let .Some(v) = w.get(path,id) else { return false }
+    if v.level == 0 { return false }
+    let next = v.level - 1
+    w.put(path,id,SunlightSensitivity { level: next }) is .Ok(_)
+}

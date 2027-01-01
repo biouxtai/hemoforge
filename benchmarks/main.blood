@@ -1,0 +1,66 @@
+namespace measure
+
+@derive(Copy)
+priv struct Item { pub a: Option<u64> = .None, pub b: bool = false }
+
+priv fn increment(mut total: u64) { total += 1 }
+
+priv fn sample(n: u64) needs { std.sys.Stdio } fails { std.sys.IoError, hemoforge_core.Error } {
+    let flat: Vec<Item> = []
+    let v = std.perf.now_ns()
+    for i in 0..n { flat.push(Item { b: i % 2 == 0 }) }
+    let u = std.perf.now_ns()
+    let even: u64 = 0
+    for item in flat { if item.b { even += 1 } }
+    assert even == n / 2
+    let w: hemoforge_ecs.World<Item,u64> = hemoforge_ecs.World.new(1,1000000,0)
+    let a = std.perf.now_ns()
+    for i in 0..n { w.spawn(Item { b: i % 2 == 0 })? }
+    let b = std.perf.now_ns()
+    w.query({ _ => true }, { r => r.a = .Some(1) })
+    let c = std.perf.now_ns()
+    let one = w.count { r => r.a is .Some(_) }
+    let d = std.perf.now_ns()
+    let two = w.count { r => r.b && r.a is .Some(_) }
+    let e = std.perf.now_ns()
+    w.query({ r => r.b }, { r => r.a = .Some(r.a.unwrap_or(0) + 1) })
+    let f = std.perf.now_ns()
+    assert w.count { r => r.a == .Some(2) } == n / 2
+    let g = std.perf.now_ns()
+    w.query({ _ => true }, { r => r.a = .None })
+    let h = std.perf.now_ns()
+    for i in 0..n {
+        let .Some(id) = w.entity(i) else { fail .Invalid }
+        w.defer_remove(id)?
+    }
+    let j = std.perf.now_ns()
+    w.flush()
+    let k = std.perf.now_ns()
+    assert w.valid() && w.len() == 0 && one == n && two == n / 2
+    let s: hemoforge_ecs.Schedule<u64> = hemoforge_ecs.Schedule.new()
+    s.add(1,increment)?
+    let total: u64 = 0
+    let l = std.perf.now_ns()
+    for _ in 0..n { s.run(1,mut total) }
+    let m = std.perf.now_ns()
+    assert total == n
+    let tree: hemoforge_ecs.World<hemoforge_transform.Node<u64>,u64> = hemoforge_ecs.World.new(2,1000000,0)
+    let pose = hemoforge_math.Pose { translation: math.Vec3.X }
+    let root = tree.spawn(hemoforge_transform.Node.new(0,pose))?
+    for i in 1..n {
+        let id = tree.spawn(hemoforge_transform.Node.new(i,pose))?
+        hemoforge_transform.attach(mut tree,id,.Some(root))?
+    }
+    let p = std.perf.now_ns()
+    hemoforge_transform.propagate(mut tree)?
+    let q = std.perf.now_ns()
+    assert tree.valid()
+    std.sys.Stdio.write_out("$n ${b-a} ${c-b} ${d-c} ${e-d} ${f-e} ${h-g} ${j-h} ${k-j} ${m-l} ${q-p} ${u-v}\n")?
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, hemoforge_core.Error } {
+    sample(1000)?
+    sample(10000)?
+    sample(100000)?
+    sample(1000000)?
+}

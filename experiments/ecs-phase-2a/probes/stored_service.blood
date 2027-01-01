@@ -1,0 +1,4 @@
+namespace reject
+pub service Pace { fn read() -> u64 }
+priv fn rate() -> u64 needs { Pace } { Pace.read() }
+pub fn stored() -> fn() -> u64 { rate }

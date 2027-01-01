@@ -1,0 +1,3 @@
+Package { name: "hemoforge_math", version: "0.1.0", deps: [
+        Dep { name: "math", source: .Blood }
+] }

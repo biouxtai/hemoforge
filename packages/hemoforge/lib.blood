@@ -1,0 +1,16 @@
+namespace hemoforge
+
+/// Advance a running headless application by one virtual frame.
+pub fn frame<T>(mut app: hemoforge_app.App<T>, mut clock: hemoforge_time.Clock, ns: u64) fails { hemoforge_core.Error } {
+    if !app.running() { fail .Conflict }
+    let n = clock.advance(ns)?
+    for _ in 0..n { app.run(hemoforge_app.FIXED)? }
+    app.run(hemoforge_app.UPDATE)?
+}
+
+test "rejected frame leaves clock untouched" {
+    let a: hemoforge_app.App<u64> = hemoforge_app.App.new(0)
+    let c = hemoforge_time.Clock { step: 10 }
+    assert (try frame(mut a,mut c,20)) is .Err(_)
+    assert c.elapsed == 0
+}

@@ -1,0 +1,2 @@
+namespace reject
+pub fn fresh() -> u64 { std.rt.alloc_unique_id() }

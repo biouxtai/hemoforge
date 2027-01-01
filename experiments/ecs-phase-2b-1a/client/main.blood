@@ -1,0 +1,110 @@
+namespace recovery
+
+priv fn report(mut out: str, name: str, d: std.perf.SpanDelta, result: u64) {
+    out.push("$name ${d.elapsed_ns} ${d.allocs} ${d.heap_bytes} $result\n")
+}
+
+priv fn worlds(mode: bool, hw: std.perf.HwCounters, mut out: str) fails { hemoforge_ecs.identity.Fault } {
+    let batch = Vec.new_linear<hemoforge_ecs.identity.Pool>()
+    defer Vec.drain_with(move batch) { move p => hemoforge_ecs.identity.shutdown(move p) }
+    {
+        let span = hw.span()
+        errdefer { let _ = std.perf.Span.end_with(move span,hw) }
+        for _ in 0..10000 { batch.push_linear(fresh(mode,1,1)?) }
+        report(mut out,"create",std.perf.Span.end_with(move span,hw),batch.len())
+    }
+}
+
+priv fn exercise(mut p: hemoforge_ecs.identity.Pool, n: u64, copies: u64,
+    hw: std.perf.HwCounters, mut out: str) fails { hemoforge_ecs.identity.Fault } {
+    {
+        let spawn = hw.span()
+        errdefer { let _ = std.perf.Span.end_with(move spawn,hw) }
+        for i in 1..=n { p.insert(i)? }
+        report(mut out,"insert",std.perf.Span.end_with(move spawn,hw),p.len())
+    }
+    let refs = Vec.new_linear<hemoforge_ecs.identity.Reference>()
+    errdefer Vec.drain_with(move refs) { move r => hemoforge_ecs.identity.drop_ref(move r) }
+    let s = hemoforge_ecs.identity.scan()
+    {
+        let recovery = hw.span()
+        errdefer { let _ = std.perf.Span.end_with(move recovery,hw) }
+        for _ in 0..n {
+            let .Some(r) = p.recover(mut s)? else { fail .Invalid }
+            defer hemoforge_ecs.identity.drop_ref(move r)
+            for _ in 0..copies { refs.push_linear(p.retain(r)?) }
+        }
+        report(mut out,"recover",std.perf.Span.end_with(move recovery,hw),p.outstanding())
+    }
+    let sum: u64 = 0
+    {
+        let validate = hw.span()
+        errdefer { let _ = std.perf.Span.end_with(move validate,hw) }
+        for i in 0..refs.len() { sum += p.read(refs[i])? }
+        report(mut out,"validate",std.perf.Span.end_with(move validate,hw),sum)
+    }
+    {
+        let cancel_span = hw.span()
+        errdefer { let _ = std.perf.Span.end_with(move cancel_span,hw) }
+        let canceled: u64 = 0
+        for i in 0..n {
+            let q = Pending { target: p.retain(refs[i * copies])? }
+            defer cancel(move q)
+            canceled += p.read(q.target)?
+        }
+        report(mut out,"cancel",std.perf.Span.end_with(move cancel_span,hw),canceled + p.outstanding())
+    }
+    let release_span = hw.span()
+    Vec.drain_with(move refs) { move r => hemoforge_ecs.identity.drop_ref(move r) }
+    report(mut out,"release",std.perf.Span.end_with(move release_span,hw),p.outstanding())
+}
+
+priv fn measure(mode: bool, n: u64, copies: u64) -> str fails { hemoforge_ecs.identity.Fault } {
+    let hw = std.perf.HwCounters.none()
+    defer std.perf.HwCounters.close(move hw)
+    let out: str = ""
+    if n == 0 {
+        worlds(mode,hw,mut out)?
+        return out
+    }
+    let p = fresh(mode,n,n * copies + 1)?
+    errdefer hemoforge_ecs.identity.shutdown(move p)
+    exercise(mut p,n,copies,hw,mut out)?
+    let walk = hemoforge_ecs.identity.scan()
+    let sum: u64 = 0
+    let scan_span = hw.span()
+    while p.read_next(mut walk) is .Some(tag) { sum += tag }
+    report(mut out,"scan",std.perf.Span.end_with(move scan_span,hw),sum)
+    {
+        let churn = hw.span()
+        errdefer { let _ = std.perf.Span.end_with(move churn,hw) }
+        let sweep = hemoforge_ecs.identity.scan()
+        let removed: u64 = 0
+        while p.remove_next(mut sweep)? is .Some(tag) {
+            removed += tag
+            p.insert(tag)?
+        }
+        report(mut out,"churn",std.perf.Span.end_with(move churn,hw),removed + p.len())
+    }
+    let remaining = p.len()
+    let stop = hw.span()
+    hemoforge_ecs.identity.shutdown(move p)
+    report(mut out,"shutdown",std.perf.Span.end_with(move stop,hw),remaining)
+    out
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, hemoforge_ecs.identity.Fault } {
+    let args = std.os.args()
+    if args.len() != 3 { fail .Invalid }
+    let n: u64 = match args[1] {
+        "100000" => 100000
+        "1000000" => 1000000
+        "0" => 0
+        _ => fail .Invalid
+    }
+    let copies: u64 = if args[2] == "3" { 3 } else { 1 }
+    let size = std.mem.size_of<hemoforge_ecs.identity.Reference>()
+    let canonical = std.mem.size_of<Option<hemoforge_ecs.identity.Handle>>()
+    std.sys.Stdio.write_out("sizes $size $canonical\n")?
+    std.sys.Stdio.write_out(measure(args[0] == "directory",n,copies)?)?
+}

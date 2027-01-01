@@ -1,0 +1,6 @@
+Package {
+    name: "identity_client"
+    version: "0.1.0"
+    entry: "identity_client.main"
+    deps: [Dep { name: "hemoforge_ecs" }]
+}

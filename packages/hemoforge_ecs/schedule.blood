@@ -1,0 +1,23 @@
+namespace hemoforge_ecs
+
+pub struct Schedule<T> {
+    priv systems: Vec<fn(mut T) -> ()> = []
+    priv stages: Vec<u8> = []
+}
+
+/// Same-stage systems execute in registration order.
+pub fn Schedule.add<T>(mut s: Schedule<T>, stage: u8, system: fn(mut T) -> ()) fails { hemoforge_core.Error } {
+    if s.systems.len() >= 1024 { fail .Capacity }
+    s.systems.push(system)
+    s.stages.push(stage)
+}
+
+pub fn Schedule.run<T>(s: Schedule<T>, stage: u8, mut state: T) {
+    for i in 0..s.systems.len() {
+        if s.stages[i] == stage {
+            let call = s.systems[i]
+            call(mut state)
+        }
+    }
+}
+pub fn Schedule.new<T>() -> Schedule<T> { Schedule {} }

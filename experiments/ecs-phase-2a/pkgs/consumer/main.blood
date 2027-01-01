@@ -1,0 +1,102 @@
+namespace consumer
+
+pub service Rules { fn minimum() -> u64 }
+pub layer Rules.Day: Rules { fn minimum() -> u64 { 2 } }
+
+/// Caller supplies typed paths. The consumer has no dependency on the rest of L.
+priv fn joined<L,A: lab.Select<reserve.BloodReserve,L>,B: lab.Select<sun.SunlightSensitivity,L>>(
+    w: lab.World<L>, a: A, b: B
+) -> u64 needs { Rules } {
+    let total: u64 = 0
+    let floor = Rules.minimum()
+    w.each<L,reserve.BloodReserve,A>(a) { move id, v =>
+        if w.get(b,id) is .Some(light) && light.level >= floor {
+            total += v.level
+        }
+    }
+    total
+}
+
+priv fn scenario(mode: lab.Layout, other: lab.Layout) -> u64 needs { Rules } fails { lab.Fault } {
+    assert !std.mem.same_type<reserve.BloodReserve,sun.SunlightSensitivity>()
+    let tail = eclipse.register(mode,lab.End {})
+    let stores = reserve.register(mode,sun.register(other,move tail))
+    let scope_ids = lab.realm(16)?
+    defer lab.finish(move scope_ids)
+    let w = lab.open(mut scope_ids,move stores,42,4)?
+    defer lab.close(move w)
+    let a = lab.Head {}
+    let b = lab.Tail { path: a }
+    let neither = w.spawn()?
+    let left = w.spawn()?
+    let right = w.spawn()?
+    let both = w.spawn()?
+    let shield = lab.Tail { path: b }
+    provide { eclipse.Sky.Night } { assert eclipse.protect(mut w,shield,both) }
+    assert w.get(shield,both) is .Some(s) && s.strength == 6
+    assert w.put(a,left,reserve.BloodReserve { level: 50 }) is .Ok(.None)
+    assert w.put(b,right,sun.SunlightSensitivity { level: 8 }) is .Ok(.None)
+    assert w.put(a,both,reserve.BloodReserve { level: 10 }) is .Ok(.None)
+    assert w.put(b,both,sun.SunlightSensitivity { level: 3 }) is .Ok(.None)
+    assert w.get(a,neither) is .None && w.get(b,neither) is .None
+    assert joined(w,a,b) == 10
+    let writes: lab.Batch<sun.SunlightSensitivity> = lab.Batch.new(1)
+    w.each(a) { move id, _value =>
+        if w.get(b,id) is .None {
+            assert writes.queue(w,id,sun.SunlightSensitivity { level: 5 }) is .None
+        }
+    }
+    assert joined(w,a,b) == 10
+    let receipts = lab.Batch.commit(move writes,mut w,b)
+    assert receipts.len() == 1 && receipts[0] is .Ok(.None)
+    assert joined(w,a,b) == 60
+    assert w.remove(b,left) is .Some(_)
+    let before = w.version()
+    assert w.put(a,both,reserve.BloodReserve { level: 11 }) is .Ok(.Some(old)) && old.level == 10
+    assert w.changed(a,both,before) && !w.changed(b,both,before)
+    assert w.remove(a,left) is .Some(old_left) && old_left.level == 50
+    assert joined(w,a,b) == 11
+    assert w.remove(b,both) is .Some(_)
+    assert joined(w,a,b) == 0
+    assert w.put(b,both,sun.SunlightSensitivity { level: 3 }) is .Ok(.None)
+    assert reserve.refill(mut w,a,both)
+    let first = joined(w,a,b)
+    assert first == 12
+    assert sun.shade(mut w,b,both)
+    assert joined(w,a,b) == 12
+    assert sun.shade(mut w,b,both)
+    assert joined(w,a,b) == 0
+    assert w.defer_remove(both)
+    assert w.get(a,both) is .Some(_)
+    assert w.flush() == 1 && !w.alive(both)
+    let replacement = w.spawn()?
+    assert w.get(shield,replacement) is .None
+    assert w.get(a,replacement) is .None && w.get(b,replacement) is .None
+    assert !w.despawn(both) && w.alive(replacement) && w.valid()
+    first
+}
+
+pub fn main() needs { std.sys.Stdio } fails { lab.Fault, std.sys.IoError } {
+    provide { Rules.Day } {
+        for mode in [lab.Layout.Packed,lab.Layout.Aligned,lab.Layout.Keyed,lab.Layout.Generated] {
+            let result = scenario(mode,mode)?
+            assert result == scenario(mode,mode)?
+            std.sys.Stdio.write_out("joined=$result\n")?
+        }
+        assert scenario(.Packed,.Aligned)? == 12
+        assert scenario(.Aligned,.Keyed)? == 12
+    }
+}
+
+test "consumer fixture" {
+    provide { Rules.Day } {
+        assert scenario(.Packed,.Packed)? == 12
+        assert scenario(.Aligned,.Aligned)? == 12
+        assert scenario(.Keyed,.Keyed)? == 12
+        assert scenario(.Generated,.Generated)? == 12
+        assert scenario(.Generated,.Keyed)? == 12
+        assert scenario(.Packed,.Keyed)? == 12
+        assert scenario(.Packed,.Aligned)? == 12
+        assert scenario(.Aligned,.Keyed)? == 12
+    }
+}

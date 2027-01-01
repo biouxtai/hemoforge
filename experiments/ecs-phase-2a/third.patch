@@ -1,0 +1,62 @@
+--- a/pkgs/consumer/main.blood
++++ b/pkgs/consumer/main.blood
+@@ -19,7 +19,7 @@
+ 
+ priv fn scenario(mode: lab.Layout, other: lab.Layout) -> u64 needs { Rules } fails { lab.Fault } {
+     assert !std.mem.same_type<reserve.BloodReserve,sun.SunlightSensitivity>()
+-    let tail = lab.End {}
++    let tail = eclipse.register(mode,lab.End {})
+     let stores = reserve.register(mode,sun.register(other,move tail))
+     let scope_ids = lab.realm(16)?
+     defer lab.finish(move scope_ids)
+@@ -31,6 +31,9 @@
+     let left = w.spawn()?
+     let right = w.spawn()?
+     let both = w.spawn()?
++    let shield = lab.Tail { path: b }
++    provide { eclipse.Sky.Night } { assert eclipse.protect(mut w,shield,both) }
++    assert w.get(shield,both) is .Some(s) && s.strength == 6
+     assert w.put(a,left,reserve.BloodReserve { level: 50 }) is .Ok(.None)
+     assert w.put(b,right,sun.SunlightSensitivity { level: 8 }) is .Ok(.None)
+     assert w.put(a,both,reserve.BloodReserve { level: 10 }) is .Ok(.None)
+@@ -67,6 +70,7 @@
+     assert w.get(a,both) is .Some(_)
+     assert w.flush() == 1 && !w.alive(both)
+     let replacement = w.spawn()?
++    assert w.get(shield,replacement) is .None
+     assert w.get(a,replacement) is .None && w.get(b,replacement) is .None
+     assert !w.despawn(both) && w.alive(replacement) && w.valid()
+     first
+--- a/pkgs/consumer/package.blood
++++ b/pkgs/consumer/package.blood
+@@ -6,5 +6,6 @@
+         Dep { name: "lab" }
+         Dep { name: "reserve" }
+         Dep { name: "sun" }
++        Dep { name: "eclipse" }
+     ]
+ }
+--- /dev/null
++++ b/pkgs/eclipse/lib.blood
+@@ -0,0 +1,17 @@
++namespace eclipse
++
++@derive(Copy)
++pub struct Shield { pub strength: u64 }
++
++@derive(Copy)
++pub struct Charge { pub amount: u64 }
++pub service Sky { fn charge() -> Charge }
++pub layer Sky.Night: Sky { fn charge() -> Charge { Charge { amount: 6 } } }
++
++pub fn register<N>(mode: lab.Layout, move rest: N) -> lab.Link<Shield,N> {
++    lab.add(mode,move rest)
++}
++
++pub fn protect<L,P: lab.Select<Shield,L>>(mut w: lab.World<L>, path: P, id: lab.Entity) -> bool needs { Sky } {
++    w.put(path,id,Shield { strength: Sky.charge().amount }) is .Ok(_)
++}
+--- /dev/null
++++ b/pkgs/eclipse/package.blood
+@@ -0,0 +1 @@
++Package { name: "eclipse", version: "0.1.0", deps: [Dep { name: "lab" }] }

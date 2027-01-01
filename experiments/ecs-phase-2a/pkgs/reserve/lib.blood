@@ -1,0 +1,14 @@
+namespace reserve
+@derive(Copy, Eq)
+pub struct BloodReserve { pub level: u64 }
+
+pub fn register<N>(mode: lab.Layout, move tail: N) -> lab.Link<BloodReserve,N> {
+    lab.add(mode,move tail)
+}
+
+pub fn refill<L,P: lab.Select<BloodReserve,L>>(mut w: lab.World<L>, path: P, id: lab.Entity) -> bool {
+    let .Some(v) = w.get(path,id) else { return false }
+    if v.level == std.u64.MAX { return false }
+    let next = v.level + 1
+    w.put(path,id,BloodReserve { level: next }) is .Ok(_)
+}

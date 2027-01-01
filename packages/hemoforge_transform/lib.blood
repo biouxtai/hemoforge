@@ -1,0 +1,86 @@
+namespace hemoforge_transform
+
+pub struct Node<C> {
+    pub data: C
+    pub local: hemoforge_math.Pose
+    priv parent: Option<hemoforge_ecs.Entity> = .None
+    priv global: math.Mat4 = math.Mat4.IDENTITY
+}
+
+pub fn Node.new<C>(move data: C, local: hemoforge_math.Pose) -> Node<C> {
+    Node { data: move data, local }
+}
+
+pub fn Node.matrix<C>(n: Node<C>) -> math.Mat4 { n.global }
+pub fn Node.parent_id<C>(n: Node<C>) -> Option<hemoforge_ecs.Entity> { n.parent }
+
+/// Validate the entire proposed chain before committing a link.
+pub fn attach<C,S>(mut w: hemoforge_ecs.World<Node<C>,S>, child: hemoforge_ecs.Entity, parent: Option<hemoforge_ecs.Entity>) fails { hemoforge_core.Error } {
+    let cursor = parent
+    let depth: u64 = 0
+    while cursor is .Some(id) {
+        if id == child || depth >= w.len() { fail .Cycle }
+        let .Some(node) = w.get(id) else { fail .Invalid }
+        cursor = node.parent
+        depth += 1
+    }
+    w.apply(child,move parent) { row, move p => row.parent = p }?
+}
+
+/// A destroyed parent detaches its immediate children at the propagation barrier.
+pub fn propagate<C,S>(mut w: hemoforge_ecs.World<Node<C>,S>) fails { hemoforge_core.Error } {
+    for i in 0..w.len() {
+        let .Some(id) = w.entity(i) else { fail .Invalid }
+        let .Some(node) = w.get(id) else { fail .Invalid }
+        let m = node.local.matrix()
+        let cursor = node.parent
+        let depth: u64 = 0
+        while cursor is .Some(p) {
+            if depth >= w.len() { fail .Cycle }
+            let .Some(up) = w.get(p) else { break }
+            m = up.local.matrix().mul(m)
+            cursor = up.parent
+            depth += 1
+        }
+        publish(mut w,id,m,depth == 0)?
+    }
+}
+
+priv fn publish<C,S>(mut w: hemoforge_ecs.World<Node<C>,S>, id: hemoforge_ecs.Entity, m: math.Mat4, detach: bool) fails { hemoforge_core.Error } {
+    let pair = (m,detach)
+    w.apply(id,move pair) { row, move d =>
+        row.global = d.0
+        if d.1 { row.parent = .None }
+    }?
+}
+
+test "cycle and orphan" {
+    let w: hemoforge_ecs.World<Node<u64>,u64> = hemoforge_ecs.World.new(1,4,0)
+    let p = hemoforge_math.Pose { translation: math.Vec3.X }
+    let a = w.spawn(Node.new(1,p))?
+    let b = w.spawn(Node.new(2,p))?
+    attach(mut w,b,.Some(a))?
+    assert (try attach(mut w,a,.Some(b))) is .Err(_)
+    propagate(mut w)?
+    assert w.get(b) is .Some(v) && v.matrix().w_axis.x == 2.0
+    w.despawn(a)
+    propagate(mut w)?
+    assert w.get(b) is .Some(r) && r.parent_id() is .None
+    assert (try attach(mut w,b,.Some(a))) is .Err(_)
+}
+
+test "reparent with noncommuting local matrices" {
+    let w: hemoforge_ecs.World<Node<u64>,u64> = hemoforge_ecs.World.new(1,4,0)
+    let child = w.spawn(Node.new(0,hemoforge_math.Pose { translation: math.Vec3.X }))?
+    let a = w.spawn(Node.new(1,hemoforge_math.Pose { scale: math.Vec3.ONE.scale(3.0) }))?
+    let b = w.spawn(Node.new(2,hemoforge_math.Pose { translation: math.Vec3.X }))?
+    attach(mut w,child,.Some(a))?
+    propagate(mut w)?
+    assert w.get(child) is .Some(first) && first.matrix().w_axis.x == 3.0
+    attach(mut w,child,.Some(b))?
+    propagate(mut w)?
+    assert w.get(child) is .Some(second) && second.matrix().w_axis.x == 2.0
+    attach(mut w,child,.None)?
+    propagate(mut w)?
+    assert w.get(child) is .Some(last) && last.matrix().w_axis.x == 1.0
+}

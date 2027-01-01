@@ -1,0 +1,54 @@
+namespace lab
+
+/// Index zero denotes absence. Other entries are dense position plus one.
+priv struct Sparse<T> {
+    priv positions: Vec<u64> = []
+    priv packed: Vec<Cell<T>> = []
+}
+
+pub fn Sparse.find<T>(s: Sparse<T>, i: u64) -> Option<u64> {
+    if i >= s.positions.len() || s.positions[i] == 0 { return .None }
+    let at = s.positions[i] - 1
+    assert at < s.packed.len() && s.packed[at].slot == i
+    .Some(at)
+}
+
+pub fn Sparse.write<T: std.Storable>(mut s: Sparse<T>, move cell: Cell<T>) -> Option<T> {
+    let i = cell.slot
+    if s.find(i) is .Some(at) {
+        let old = std.mem.replace(mut s.packed[at],move cell)
+        return .Some(move old.value)
+    }
+    let need = i + 1
+    if s.positions.len() < need {
+        s.positions.reserve(need - s.positions.len())
+        while s.positions.len() < need { s.positions.push(0) }
+    }
+    s.packed.push(move cell)
+    s.positions[i] = s.packed.len()
+    .None
+}
+
+pub fn Sparse.erase<T>(mut s: Sparse<T>, i: u64) -> Option<T> {
+    let at = s.find(i)?
+    let removed = s.packed.swap_remove(at) ?? return .None
+    s.positions[i] = 0
+    if at < s.packed.len() {
+        let moved = s.packed[at].slot
+        assert moved < s.positions.len()
+        s.positions[moved] = at + 1
+    }
+    .Some(move removed.value)
+}
+
+pub fn Sparse.valid<T>(s: Sparse<T>) -> bool {
+    for j in 0..s.packed.len() {
+        let i = s.packed[j].slot
+        if i >= s.positions.len() || s.positions[i] != j + 1 { return false }
+    }
+    for i in 0..s.positions.len() {
+        let p = s.positions[i]
+        if p > 0 && (p > s.packed.len() || s.packed[p-1].slot != i) { return false }
+    }
+    true
+}

@@ -1,0 +1,4 @@
+namespace reject
+pub fn missing(w: lab.World<lab.End>, id: lab.Entity) -> Option<view u64> from { w } {
+    w.get(lab.Head {},id)
+}

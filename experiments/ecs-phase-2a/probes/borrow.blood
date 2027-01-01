@@ -1,0 +1,6 @@
+namespace reject
+pub fn invalid(mut w: lab.World<lab.Link<str,lab.End>>, id: lab.Entity) -> bool {
+    let .Some(v) = w.get(lab.Head {},id) else { return false }
+    w.remove(lab.Head {},id)
+    v == "old"
+}

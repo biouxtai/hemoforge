@@ -1,0 +1,7 @@
+namespace reject
+pub struct Item<T> { pub value: T }
+pub fn visit<T: std.Storable>(items: Vec<Option<Item<T>>>, f: (move u64,T) -> ()) {
+    for j in 0..items.len() {
+        if items[j].view_of() is .Some(v) { f(move j,v.value) }
+    }
+}

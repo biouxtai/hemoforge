@@ -1,0 +1,155 @@
+namespace rows
+
+priv struct Row {
+    pub a: Option<meter.A> = .None
+    pub b: Option<meter.B> = .None
+    pub c0: Option<meter.Cold0> = .None
+    pub c1: Option<meter.Cold1> = .None
+    pub c2: Option<meter.Cold2> = .None
+    pub c3: Option<meter.Cold3> = .None
+    pub c4: Option<meter.Cold4> = .None
+    pub c5: Option<meter.Cold5> = .None
+    pub c6: Option<meter.Cold6> = .None
+    pub c7: Option<meter.Cold7> = .None
+    pub c8: Option<meter.Cold8> = .None
+    pub c9: Option<meter.Cold9> = .None
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, hemoforge_core.Error } {
+    let args = std.os.args()
+    if args.len() != 3 { fail .Invalid }
+    let n = meter.size(args[0])
+    if n == 0 { fail .Invalid }
+    let dense = args[1] == "dense"
+    let hw = std.perf.HwCounters.open()
+    defer std.perf.HwCounters.close(move hw)
+    let w: hemoforge_ecs.World<Row,u64> = hemoforge_ecs.World.new(1,1000000,37)
+    let ids: Vec<hemoforge_ecs.Entity> = []
+
+    let span_spawn = hw.span()
+    for _ in 0..n {
+        let .Ok(id) = try w.spawn(Row {}) else { assert false
+            break }
+        ids.push(id)
+    }
+    meter.report("spawn",std.perf.Span.end_with(move span_spawn,hw),ids.len())?
+
+    let writes: u64 = 0
+    let span_populate = hw.span()
+    for i in 0..n {
+        let id = ids[i]
+        if meter.left(i,dense) {
+            let left = meter.A { n: i + 1 }
+            assert (try w.apply(id,move left) { r, move x => r.a = .Some(x) }) is .Ok(_)
+            writes += 1
+        }
+        if meter.right(i,dense) {
+            let right = meter.B { n: i + 2 }
+            assert (try w.apply(id,move right) { r, move x => r.b = .Some(x) }) is .Ok(_)
+            writes += 1
+        }
+    }
+    meter.report("populate",std.perf.Span.end_with(move span_populate,hw),writes)?
+
+    let cold_count: u64 = 0
+    let span_cold = hw.span()
+    for i in 0..n {
+        if (i + 37) % 256 == 0 {
+            let id = ids[i]
+            assert (try w.apply(id,move i) { r, move x => r.c0 = .Some(meter.Cold0 { n: x }) }) is .Ok(_)
+            assert (try w.apply(id,move i) { r, move x => r.c1 = .Some(meter.Cold1 { n: x }) }) is .Ok(_)
+            assert (try w.apply(id,move i) { r, move x => r.c2 = .Some(meter.Cold2 { n: x }) }) is .Ok(_)
+            assert (try w.apply(id,move i) { r, move x => r.c3 = .Some(meter.Cold3 { n: x }) }) is .Ok(_)
+            assert (try w.apply(id,move i) { r, move x => r.c4 = .Some(meter.Cold4 { n: x }) }) is .Ok(_)
+            assert (try w.apply(id,move i) { r, move x => r.c5 = .Some(meter.Cold5 { n: x }) }) is .Ok(_)
+            assert (try w.apply(id,move i) { r, move x => r.c6 = .Some(meter.Cold6 { n: x }) }) is .Ok(_)
+            assert (try w.apply(id,move i) { r, move x => r.c7 = .Some(meter.Cold7 { n: x }) }) is .Ok(_)
+            assert (try w.apply(id,move i) { r, move x => r.c8 = .Some(meter.Cold8 { n: x }) }) is .Ok(_)
+            assert (try w.apply(id,move i) { r, move x => r.c9 = .Some(meter.Cold9 { n: x }) }) is .Ok(_)
+            cold_count += 10
+        }
+    }
+    meter.report("cold",std.perf.Span.end_with(move span_cold,hw),cold_count)?
+    for i in 0..n {
+        if (i + 37) % 256 == 0 {
+            assert w.get(ids[i]) is .Some(r0) && r0.c0 is .Some(v0) && v0.n == i
+            assert w.get(ids[i]) is .Some(r1) && r1.c1 is .Some(v1) && v1.n == i
+            assert w.get(ids[i]) is .Some(r2) && r2.c2 is .Some(v2) && v2.n == i
+            assert w.get(ids[i]) is .Some(r3) && r3.c3 is .Some(v3) && v3.n == i
+            assert w.get(ids[i]) is .Some(r4) && r4.c4 is .Some(v4) && v4.n == i
+            assert w.get(ids[i]) is .Some(r5) && r5.c5 is .Some(v5) && v5.n == i
+            assert w.get(ids[i]) is .Some(r6) && r6.c6 is .Some(v6) && v6.n == i
+            assert w.get(ids[i]) is .Some(r7) && r7.c7 is .Some(v7) && v7.n == i
+            assert w.get(ids[i]) is .Some(r8) && r8.c8 is .Some(v8) && v8.n == i
+            assert w.get(ids[i]) is .Some(r9) && r9.c9 is .Some(v9) && v9.n == i
+        }
+    }
+
+    let single: u64 = 0
+    let span_single = hw.span()
+    w.count { r =>
+        if r.a is .Some(x) { single += 1099511627776 + x.n }
+        true
+    }
+    meter.report("single",std.perf.Span.end_with(move span_single,hw),single)?
+
+    let paired: u64 = 0
+    let span_paired = hw.span()
+    w.count { r =>
+        if r.a is .Some(x) { if r.b is .Some(y) { paired += 1099511627776 + x.n + y.n } }
+        true
+    }
+    meter.report("paired",std.perf.Span.end_with(move span_paired,hw),paired)?
+
+    let filtered: u64 = 0
+    let span_filtered = hw.span()
+    w.count { r =>
+        if r.a is .Some(x) { if r.b is .Some(y) && y.n % 3 == 0 { filtered += 1099511627776 + x.n + y.n } }
+        true
+    }
+    meter.report("filtered",std.perf.Span.end_with(move span_filtered,hw),filtered)?
+
+    let churn: u64 = 0
+    let span_churn = hw.span()
+    for i in 0..n {
+        if meter.left(i,dense) && i % 3 == 0 {
+            let id = ids[i]
+            let .Some(row) = w.get(id) else { break }
+            let old: Option<meter.A> = row.a
+            assert (try w.edit(id) { r => r.a = .None }) is .Ok(_)
+            if old is .Some(prev) { churn += 1099511627776 + prev.n }
+            let next = meter.A { n: i + 2 }
+            assert (try w.apply(id,move next) { r, move x => r.a = .Some(x) }) is .Ok(_)
+        }
+    }
+    meter.report("churn",std.perf.Span.end_with(move span_churn,hw),churn)?
+
+    let after: u64 = 0
+    let span_after = hw.span()
+    w.count { r =>
+        if r.a is .Some(x) { after += 1099511627776 + x.n }
+        true
+    }
+    meter.report("after",std.perf.Span.end_with(move span_after,hw),after)?
+
+    let reads: u64 = 0
+    let span_resource = hw.span()
+    for _ in 0..n { reads += w.resources.black_box() }
+    meter.report("resource",std.perf.Span.end_with(move span_resource,hw),reads)?
+
+    let gone: u64 = 0
+    let span_despawn = hw.span()
+    for id in ids {
+        if w.despawn(id) is .Some(_) { gone += 1 }
+    }
+    meter.report("despawn",std.perf.Span.end_with(move span_despawn,hw),gone)?
+
+    let rejected: u64 = 0
+    let span_stale = hw.span()
+    for id in ids {
+        if w.get(id) is .None { rejected += 1 }
+    }
+    meter.report("stale",std.perf.Span.end_with(move span_stale,hw),rejected)?
+    assert w.valid()
+}
+

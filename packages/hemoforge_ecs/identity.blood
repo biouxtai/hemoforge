@@ -1,0 +1,89 @@
+namespace hemoforge_ecs.identity
+
+@derive(Copy, Eq, Show)
+pub enum Fault { Invalid, Exhausted, Full, Foreign, Stale }
+
+pub linear struct Issuer {
+    priv budget: u64
+    priv issued: u64
+}
+
+pub fn issuer(budget: u64) -> Issuer fails { Fault } {
+    if budget == 0 { fail .Invalid }
+    Issuer { budget, issued: 0 }
+}
+
+pub fn finish(move ids: Issuer) { let Issuer { .. } = move ids }
+
+@derive(Copy)
+priv struct Slot { priv generation: u64, priv live: bool }
+
+pub linear struct World {
+    priv source: std.tasks.CancelSource
+    priv label: u64
+    priv capacity: u64
+    priv last: u64
+    priv slots: Vec<Slot> = []
+    priv free: Vec<u64> = []
+    priv retired: u64 = 0
+}
+
+/// Each birth owns one share until release, including after world shutdown.
+pub linear struct Handle {
+    priv source: std.tasks.CancelSource
+    priv slot: u64
+    priv generation: u64
+}
+
+/// Bounds keep lifetime shares below the pinned source's 2^62 limit.
+pub fn Issuer.issue(mut ids: Issuer, label: u64, capacity: u64, last: u64 = 4294967295) -> World fails { Fault } {
+    if capacity == 0 || capacity > 1000000 || last == 0 || last > 4294967295 { fail .Invalid }
+    if ids.issued >= ids.budget { fail .Exhausted }
+    ids.issued += 1
+    World { source: std.tasks.CancelSource.new(), label, capacity, last }
+}
+
+pub fn close(move w: World) {
+    let World { source, .. } = move w
+    std.tasks.CancelSource.close(move source)
+}
+
+pub fn release(move h: Handle) {
+    let Handle { source, .. } = move h
+    std.tasks.CancelSource.close(move source)
+}
+
+pub fn World.label(w: World) -> u64 { w.label }
+
+pub fn World.len(w: World) -> u64 { w.slots.len() - w.free.len() - w.retired }
+
+pub fn World.spawn(mut w: World) -> Handle fails { Fault } {
+    if w.free.try_pop() is .Some(i) {
+        assert i < w.slots.len() && !w.slots[i].live && w.slots[i].generation > 0
+        w.slots[i].live = true
+        return Handle { source: w.source.share(), slot: i, generation: w.slots[i].generation }
+    }
+    let i = w.slots.len()
+    if i >= w.capacity { fail .Full }
+    w.slots.push(Slot { generation: 1, live: true })
+    Handle { source: w.source.share(), slot: i, generation: 1 }
+}
+
+pub fn World.validate(w: World, h: Handle) fails { Fault } {
+    if w.source.token() != h.source.token() { fail .Foreign }
+    if h.slot >= w.slots.len() || !w.slots[h.slot].live ||
+        w.slots[h.slot].generation != h.generation { fail .Stale }
+}
+
+pub fn World.despawn(mut w: World, h: Handle) fails { Fault } {
+    w.validate(h)?
+    let i = h.slot
+    w.slots[i].live = false
+    if h.generation == w.last {
+        w.slots[i].generation = 0
+        w.retired += 1
+    } else {
+        w.slots[i].generation += 1
+        w.free.push(i)
+    }
+}

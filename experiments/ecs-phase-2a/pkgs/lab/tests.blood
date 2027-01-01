@@ -1,0 +1,148 @@
+namespace lab
+
+test "open all storage strategies" {
+    for mode in [Layout.Packed,Layout.Aligned,Layout.Keyed,Layout.Generated] {
+        let a: Link<str,End> = add(mode,End {})
+        let b: Link<u64,Link<str,End>> = add(mode,move a)
+        let scope_ids = realm(16)?
+        defer finish(move scope_ids)
+        let w = open(mut scope_ids,move b,1,4)?
+        defer close(move w)
+        let id = w.spawn()?
+        let key = Tail { path: Head {} }
+        assert w.put(key,id,"hello") is .Ok(.None)
+        assert w.put(Head {},id,3) is .Ok(.None)
+        assert w.get(key,id) is .Some(v) && v == "hello"
+        assert w.remove(key,id) == .Some("hello")
+        assert w.despawn(id)
+        assert w.valid()
+    }
+}
+
+test "matching coordinates and recycled domains" {
+    let a: Link<u64,End> = add(.Packed,End {})
+    let b: Link<u64,End> = add(.Packed,End {})
+    let scope_ids = realm(16)?
+    defer finish(move scope_ids)
+    let w = open(mut scope_ids,move a,5,1,2)?
+    defer close(move w)
+    let v = open(mut scope_ids,move b,5,1,2)?
+    defer close(move v)
+    let x = w.spawn()?
+    let y = v.spawn()?
+    assert x.slot == y.slot && x.generation == y.generation && x != y
+    let p = Head {}
+    assert v.put(p,y,12) is .Ok(_)
+    assert v.put(p,x,27) is .Err(27)
+    assert !v.defer_remove(x) && !v.despawn(x)
+    assert v.remove(p,x) is .None && v.get(p,x) is .None
+    assert v.get(p,y) is .Some(still) && still == 12
+    assert w.defer_remove(x) && !w.defer_remove(x)
+    assert w.despawn(x)
+    let next = w.spawn()?
+    assert x.slot == next.slot && x.generation != next.generation
+    assert w.flush() == 0 && w.alive(next)
+    assert w.despawn(next)
+    assert (try w.spawn()) is .Err(Fault.Full)
+    assert !w.alive(x) && !w.alive(next) && w.valid() && v.valid()
+}
+
+test "duplicate descriptors fail before opening" {
+    let bad: Link<u64,Link<bool,Link<u64,End>>> = add(.Packed,add(.Aligned,add(.Aligned,End {})))
+    let scope_ids = realm(1)?
+    defer finish(move scope_ids)
+    let result = try open(mut scope_ids,move bad,7,8)
+    match move result {
+        .Ok(w) => {
+            close(move w)
+            assert false
+        }
+        .Err(e) => assert e == .Duplicate
+    }
+    let usable = open(mut scope_ids,End {},7,8)?
+    close(move usable)
+}
+
+priv struct Inventory { pub names: Vec<str> }
+
+test "owned payload, swap recovery and rejection" {
+    for mode in [Layout.Packed,Layout.Aligned,Layout.Keyed,Layout.Generated] {
+        let list: Link<Inventory,End> = add(mode,End {})
+        let scope_ids = realm(16)?
+        defer finish(move scope_ids)
+        let w = open(mut scope_ids,move list,3,256)?
+        defer close(move w)
+        let ids: Vec<Entity> = []
+        let path = Head {}
+        for i in 0..256 {
+            let id = w.spawn()?
+            ids.push(id)
+            assert w.put(path,id,Inventory { names: ["long heap-backed payload number $i"] }) is .Ok(.None)
+        }
+        assert w.despawn(ids[0])
+        let visited: u64 = 0
+        w.each<Link<Inventory,End>,Inventory,Head>(path) { move _id, item =>
+            if item.names.len() == 1 { visited += 1 }
+        }
+        assert visited == 255
+        assert w.put(path,ids[0],Inventory { names: ["returned"] }) is .Err(value) && value.names[0] == "returned"
+        let last = ids[255]
+        let result = w.put(path,last,Inventory { names: ["replacement"] })
+        assert result is .Ok(.Some(before)) && before.names[0] == "long heap-backed payload number 255"
+        assert w.remove(path,last) is .Some(after) && after.names[0] == "replacement"
+        assert w.valid()
+    }
+}
+
+test "tick exhaustion preserves old payload" {
+    let stores: Link<u64,End> = add(.Packed,End {})
+    let scope_ids = realm(16)?
+    defer finish(move scope_ids)
+    let w = open(mut scope_ids,move stores,0,1)?
+    defer close(move w)
+    let id = w.spawn()?
+    w.tick = std.u64.MAX - 1
+    assert w.put(Head {},id,1) is .Ok(_)
+    assert w.put(Head {},id,2) is .Err(2)
+    assert w.get(Head {},id) is .Some(old) && old == 1
+}
+
+test "world serial does not recycle" {
+    let scope_ids = realm(1)?
+    defer finish(move scope_ids)
+    let w = open(mut scope_ids,End {},9,1)?
+    let attempted = try w.spawn()
+    close(move w)
+    let .Ok(old) = attempted else { fail Fault.Invalid }
+    for _ in 0..2 {
+        let result = try open(mut scope_ids,End {},9,1)
+        match move result {
+            .Ok(v) => { close(move v)
+                assert false }
+            .Err(e) => assert e == .Exhausted
+        }
+    }
+    let fresh = realm(1)?
+    defer finish(move fresh)
+    let other = open(mut fresh,End {},9,1)?
+    defer close(move other)
+    let new_id = other.spawn()?
+    assert old != new_id && !other.alive(old)
+}
+
+test "invalid limits never consume issuer budget" {
+    assert Limit.check(0) is .None
+    assert Limit.check(1000001) is .None
+    let ids = realm(1)?
+    defer finish(move ids)
+    let result = try open(mut ids,End {},0,1,0)
+    match move result {
+        .Ok(w) => {
+            close(move w)
+            assert false
+        }
+        .Err(e) => assert e == .Invalid
+    }
+    let ok = open(mut ids,End {},0,1,1)?
+    close(move ok)
+}

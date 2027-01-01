@@ -1,0 +1,33 @@
+namespace trees
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, hemoforge_core.Error } {
+    let args = std.os.args()
+    if args.len() != 2 { fail .Invalid }
+    let n: u64 = match args[0] {
+        "64" => 64
+        "256" => 256
+        "1024" => 1024
+        "2048" => 2048
+        _ => fail .Invalid
+    }
+    let chain = args[1] == "chain"
+    let w: hemoforge_ecs.World<hemoforge_transform.Node<u64>,u64> = hemoforge_ecs.World.new(1,2048,0)
+    let local = hemoforge_math.Pose { translation: math.Vec3.X }
+    let root = w.spawn(hemoforge_transform.Node.new(0,local))?
+    let last = root
+    for i in 1..n {
+        let id = w.spawn(hemoforge_transform.Node.new(i,local))?
+        let parent = if chain { last } else { root }
+        hemoforge_transform.attach(mut w,id,.Some(parent))?
+        last = id
+    }
+    let hw = std.perf.HwCounters.open()
+    defer std.perf.HwCounters.close(move hw)
+    let span = hw.span()
+    let done = try hemoforge_transform.propagate(mut w)
+    let d = std.perf.Span.end_with(move span,hw)
+    assert done is .Ok(_)
+    let expected: u64 = if chain { n } else { 2 }
+    assert w.get(last) is .Some(node) && node.matrix().w_axis.x == expected.to_f32()
+    meter.report("propagate",d,expected)?
+}

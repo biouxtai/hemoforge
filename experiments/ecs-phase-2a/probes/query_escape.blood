@@ -1,0 +1,8 @@
+namespace reject
+pub struct Loan { pub text: view str }
+pub fn invalid(mut w: lab.World<lab.Link<str,lab.End>>, id: lab.Entity) -> u64 {
+    let views: Vec<Loan> = []
+    w.each<lab.Link<str,lab.End>,str,lab.Head>(lab.Head {}) { move _key, text => views.push(Loan { text }) }
+    w.remove(lab.Head {},id)
+    if views.len() == 0 { 0 } else { views[0].text.len() }
+}

@@ -1,0 +1,1 @@
+Package { name: "rows", version: "0.1.0", entry: "rows.main", deps: [Dep { name: "hemoforge_ecs" },Dep { name: "hemoforge_core" },Dep { name: "meter" }] }

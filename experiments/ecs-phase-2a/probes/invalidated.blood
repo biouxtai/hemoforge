@@ -1,0 +1,5 @@
+namespace reject
+pub fn invalid(mut w: lab.World<lab.Link<u64,lab.End>>) {
+    w.each(lab.Head {}) { move id, n => w.despawn(id)
+        () }
+}

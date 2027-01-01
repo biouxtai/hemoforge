@@ -1,0 +1,1 @@
+Package { name: "trees", version: "0.1.0", entry: "trees.main", deps: [Dep { name: "meter" },Dep { name: "hemoforge_ecs" },Dep { name: "hemoforge_core" },Dep { name: "hemoforge_math" },Dep { name: "hemoforge_transform" },Dep { name: "math", source: .Blood }] }

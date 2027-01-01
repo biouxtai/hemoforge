@@ -1,0 +1,69 @@
+namespace identity_client
+
+test "borrow without escape" {
+    let ids = hemoforge_ecs.identity.issuer(1)?
+    defer hemoforge_ecs.identity.finish(move ids)
+    let w = ids.issue(3,1)?
+    defer hemoforge_ecs.identity.close(move w)
+    let h = w.spawn()?
+    defer hemoforge_ecs.identity.release(move h)
+    w.validate(h)?
+    w.despawn(h)?
+}
+
+test "same label across applications" {
+    let first = hemoforge_ecs.identity.issuer(1)?
+    defer hemoforge_ecs.identity.finish(move first)
+    let second = hemoforge_ecs.identity.issuer(1)?
+    defer hemoforge_ecs.identity.finish(move second)
+    let a = first.issue(3,1)?
+    defer hemoforge_ecs.identity.close(move a)
+    let b = second.issue(3,1)?
+    defer hemoforge_ecs.identity.close(move b)
+    let x = a.spawn()?
+    defer hemoforge_ecs.identity.release(move x)
+    let y = b.spawn()?
+    defer hemoforge_ecs.identity.release(move y)
+    assert (try b.despawn(x)) is .Err(.Foreign)
+    b.validate(y)?
+    a.validate(x)?
+}
+
+priv fn measure(n: u64) -> str fails { hemoforge_ecs.identity.Fault } {
+    let ids = hemoforge_ecs.identity.issuer(n + 2)?
+    defer hemoforge_ecs.identity.finish(move ids)
+    let w = ids.issue(3,n,2)?
+    errdefer hemoforge_ecs.identity.close(move w)
+    let foreign = ids.issue(3,n,2)?
+    defer hemoforge_ecs.identity.close(move foreign)
+    let worlds = Vec.new_linear<hemoforge_ecs.identity.World>()
+    errdefer Vec.drain_with(move worlds) { move v => hemoforge_ecs.identity.close(move v) }
+    let handles = Vec.new_linear<hemoforge_ecs.identity.Handle>()
+    errdefer Vec.drain_with(move handles) { move h => hemoforge_ecs.identity.release(move h) }
+    let a = std.perf.now_ns()
+    for _ in 0..n { worlds.push_linear(ids.issue(3,1)?) }
+    let b = std.perf.now_ns()
+    for _ in 0..n { handles.push_linear(w.spawn()?) }
+    let c = std.perf.now_ns()
+    for i in 0..n { w.validate(handles[i])? }
+    let d = std.perf.now_ns()
+    for i in 0..n { assert (try foreign.validate(handles[i])) is .Err(.Foreign) }
+    let e = std.perf.now_ns()
+    for i in 0..n { w.despawn(handles[i])? }
+    let f = std.perf.now_ns()
+    for _ in 0..n { handles.push_linear(w.spawn()?) }
+    let g = std.perf.now_ns()
+    for i in 0..n { assert (try w.validate(handles[i])) is .Err(.Stale) }
+    let j = std.perf.now_ns()
+    assert w.len() == n && handles.len() == 2 * n && worlds.len() == n
+    hemoforge_ecs.identity.close(move w)
+    Vec.drain_with(move handles) { move h => hemoforge_ecs.identity.release(move h) }
+    let k = std.perf.now_ns()
+    Vec.drain_with(move worlds) { move v => hemoforge_ecs.identity.close(move v) }
+    let l = std.perf.now_ns()
+    "$n ${b-a} ${c-b} ${d-c} ${e-d} ${f-e} ${g-f} ${j-g} ${k-j} ${l-k}\n"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, hemoforge_ecs.identity.Fault } {
+    std.sys.Stdio.write_out(measure(100000)?)?
+}

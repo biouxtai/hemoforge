@@ -1,0 +1,150 @@
+namespace lab
+
+@derive(Copy, Eq)
+pub enum Layout { Packed, Aligned, Keyed, Generated }
+
+@derive(Copy, std.SoA)
+pub struct Cell<T> {
+    priv slot: u64
+    pub value: T
+    pub tick: u64
+}
+
+pub struct Column<T: Discard> {
+    priv layout: Layout
+    priv sparse: Sparse<T> = Sparse {}
+    priv direct: Direct<T> = Direct {}
+    priv keyed: Map<u64,Cell<T>> = Map.new()
+    priv fields: Fields<T> = Fields {}
+}
+
+@derive(Copy)
+pub struct End {}
+pub struct Link<T: Discard,N> {
+    priv column: Column<T>
+    priv rest: N
+}
+
+/// A typed descriptor constructed by each plugin. No world or slot is exposed.
+pub fn add<T,N>(layout: Layout, move rest: N) -> Link<T,N> {
+    Link { column: Column { layout }, rest: move rest }
+}
+
+@sealed
+pub trait Has<T> { fn includes(list: Self) -> bool }
+
+impl<T> Has<T> for End { fn includes(list: End) -> bool { false } }
+impl<T,U,N: Has<T>> Has<T> for Link<U,N> {
+    fn includes(list: Link<U,N>) -> bool {
+        std.mem.same_type<T,U>() || list.rest.includes()
+    }
+}
+
+@sealed
+pub trait Stores {
+    fn unique(list: Self) -> bool
+    fn valid(list: Self, live: [bool]) -> bool
+    fn clear_slot(mut list: Self, slot: u64)
+}
+
+impl Stores for End {
+    fn unique(list: End) -> bool { true }
+    fn valid(list: End, live: [bool]) -> bool { true }
+    fn clear_slot(mut list: End, slot: u64) {}
+}
+
+impl<T: std.Storable,N: Stores + Has<T>> Stores for Link<T,N> {
+    fn unique(list: Link<T,N>) -> bool { !list.rest.includes() && list.rest.unique() }
+    fn valid(list: Link<T,N>, live: [bool]) -> bool {
+        let c = list.column
+        if !c.sparse.valid() { return false }
+        if !c.fields.valid(live) { return false }
+        for item in c.sparse.packed {
+            if item.slot >= live.len() || !live[item.slot] { return false }
+        }
+        for i in 0..c.direct.cells.len() {
+            if c.direct.cells[i].view_of() is .Some(v) {
+                if v.slot != i || i >= live.len() || !live[i] { return false }
+            }
+        }
+        for k in c.keyed.keys_view() {
+            if k >= live.len() || !live[k] { return false }
+            let .Some(v) = c.keyed.get_view(k) else { return false }
+            if v.slot != k { return false }
+        }
+        list.rest.valid(live)
+    }
+    fn clear_slot(mut list: Link<T,N>, slot: u64) {
+        list.column.erase(slot)
+        list.rest.clear_slot(slot)
+    }
+}
+
+pub fn Column.cell<T>(c: Column<T>, i: u64) -> Option<view Cell<T>> from { c } {
+    if c.layout == .Keyed { return c.keyed.get_view(i) }
+    if c.layout == .Packed {
+        let at = c.sparse.find(i)?
+        return c.sparse.packed.get_view(at)
+    }
+    if i >= c.direct.cells.len() { return .None }
+    c.direct.cells[i].view_of()
+}
+
+priv fn Column.write<T: std.Storable>(mut c: Column<T>, move item: Cell<T>) -> Option<T> {
+    if c.layout == .Generated { return c.fields.write(move item) }
+    if c.layout == .Keyed {
+        let i = item.slot
+        let old = c.keyed.replace(move i,move item)?
+        return .Some(move old.value)
+    }
+    if c.layout == .Packed { c.sparse.write(move item) } else { c.direct.write(move item) }
+}
+
+priv fn Column.erase<T: std.Storable>(mut c: Column<T>, i: u64) -> Option<T> {
+    if c.layout == .Generated { return c.fields.erase(i) }
+    if c.layout == .Keyed {
+        let old = c.keyed.remove(i)?
+        return .Some(move old.value)
+    }
+    if c.layout == .Packed { c.sparse.erase(i) } else { c.direct.erase(i) }
+}
+
+@derive(Copy)
+pub struct Head {}
+@derive(Copy)
+pub struct Tail<P: std.Copy> { pub path: P }
+
+/// Dispatch on the path. Two impls on Link itself would overlap on Blood 0.0.29.
+@sealed
+pub trait Select<T,L> {
+    fn column(p: Self, list: L) -> view Column<T> from { list }
+    fn swap(p: Self, mut list: L, mut c: Column<T>)
+    fn erase(p: Self, mut list: L, i: u64) -> Option<T>
+}
+
+impl<T: std.Storable,N: std.Storable> Select<T,Link<T,N>> for Head {
+    fn column(p: Head, list: Link<T,N>) -> view Column<T> { list.column }
+    fn swap(p: Head, mut list: Link<T,N>, mut c: Column<T>) {
+        std.mem.swap(mut list.column,mut c)
+    }
+    fn erase(p: Head, mut list: Link<T,N>, i: u64) -> Option<T> { list.column.erase(i) }
+}
+impl<U: std.Storable,P: std.Copy + Select<U,N>,T: std.Storable,N: std.Storable> Select<U,Link<T,N>> for Tail<P> {
+    fn column(p: Tail<P>, list: Link<T,N>) -> view Column<U> { p.path.column(list.rest) }
+    fn swap(p: Tail<P>, mut list: Link<T,N>, mut c: Column<U>) {
+        p.path.swap(mut list.rest,mut c)
+    }
+    fn erase(p: Tail<P>, mut list: Link<T,N>, i: u64) -> Option<U> {
+        p.path.erase(mut list.rest,i)
+    }
+}
+
+// Keep ownership transfers outside the generic trait. This scope cannot call
+// back into a user system or return early between swaps.
+priv fn write_cell<L,T: std.Storable,P: Select<T,L>>(mut list: L,p: P,move item: Cell<T>) -> Option<T> {
+    let c: Column<T> = Column { layout: .Packed }
+    p.swap(mut list,mut c)
+    let old = c.write(move item)
+    p.swap(mut list,mut c)
+    old
+}

@@ -1,0 +1,5 @@
+namespace reject
+pub fn convert<A,B>(move a: A) -> Option<B> {
+    if std.mem.same_type<A,B>() { return .Some(move a) }
+    .None
+}

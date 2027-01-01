@@ -1,0 +1,126 @@
+namespace hemoforge_ecs
+
+@derive(Copy, Eq)
+pub struct Entity { priv domain: u64, priv word: u64 }
+
+/// R registers the components as optional fields. S owns resources and message queues.
+pub struct World<R, S> {
+    priv domain: u64
+    priv limit: hemoforge_core.Limit
+    priv rows: std.SlotMap<R>
+    priv pending: Vec<Entity>
+    priv revision: u64
+    priv births: u64 = 0
+    pub resources: S
+}
+
+pub fn World.new<R, S>(domain: u64, limit: hemoforge_core.Limit, move resources: S) -> World<R, S> {
+    World { domain, limit, rows: std.SlotMap.new(), pending: [], revision: 0, resources: move resources }
+}
+
+pub fn World.len<R,S>(w: World<R,S>) -> u64 { w.rows.len() }
+
+pub fn World.version<R,S>(w: World<R,S>) -> u64 { w.revision }
+
+pub fn World.spawn<R,S>(mut w: World<R,S>, move row: R) -> Entity fails { hemoforge_core.Error } {
+    if w.len() >= w.limit { fail .Capacity }
+    if w.births >= 4294967294 { fail .Capacity }
+    w.births += 1
+    let k = w.rows.insert(move row)
+    w.revision = w.revision.wrapping_add(1)
+    Entity { domain: w.domain, word: k.raw() }
+}
+
+priv fn key<R,S>(w: World<R,S>, id: Entity) -> Option<std.SlotMap.Key<R>> {
+    if w.domain != id.domain { return .None }
+    std.SlotMap.Key.from_raw(id.word)
+}
+
+pub fn World.get<R,S>(w: World<R,S>, id: Entity) -> Option<view R> {
+    w.rows.get_view(key(w,id)?)
+}
+
+pub fn World.edit<R,S>(mut w: World<R,S>, id: Entity, f: (mut R) -> ()) fails { NotFound } {
+    let .Some(k) = key(w,id) else { fail NotFound {} }
+    w.rows.update(k, f)?
+    w.revision = w.revision.wrapping_add(1)
+}
+
+pub fn World.despawn<R,S>(mut w: World<R,S>, id: Entity) -> Option<R> {
+    let k = key(w,id)?
+    let row = w.rows.remove(k)?
+    w.revision = w.revision.wrapping_add(1)
+    .Some(move row)
+}
+
+pub fn World.defer_remove<R,S>(mut w: World<R,S>, id: Entity) fails { hemoforge_core.Error } {
+    if w.pending.len() >= w.limit { fail .Capacity }
+    if w.get(id) is .None { fail .Invalid }
+    w.pending.push(id)
+}
+
+pub fn World.flush<R,S>(mut w: World<R,S>) {
+    while w.pending.try_pop() is .Some(id) { w.despawn(id) }
+}
+
+pub fn World.entity<R,S>(w: World<R,S>, i: u64) -> Option<Entity> {
+    if i >= w.len() { return .None }
+    .Some(Entity { domain: w.domain, word: w.rows.keys_view()[i].raw() })
+}
+
+pub fn World.valid<R,S>(w: World<R,S>) -> bool {
+    if w.len() > w.limit || w.rows.keys_view().len() != w.len() { return false }
+    for i in 0..w.len() {
+        if w.rows.index_of(w.rows.keys_view()[i]) != .Some(i) { return false }
+    }
+    true
+}
+
+pub fn World.query<R,S>(mut w: World<R,S>, matches: R -> bool, visit: (mut R) -> ()) {
+    let changed = false
+    let rows = w.rows.values_mut()
+    for row in mut rows {
+        if matches(row) {
+            visit(mut row)
+            changed = true
+        }
+    }
+    if changed { w.revision = w.revision.wrapping_add(1) }
+}
+
+test "recycling and deferred stale command" {
+    let w: World<u64,u64> = World.new(1,2,0)
+    let a = w.spawn(4)?
+    w.defer_remove(a)?
+    assert w.despawn(a) == .Some(4)
+    let b = w.spawn(7)?
+    w.flush()
+    assert w.get(a) is .None
+    w.edit(b) { x => x += 1 }?
+    w.query({ x => x > 0 }, { x => x += 1 })
+    assert w.despawn(b) == .Some(9)
+    assert w.valid()
+}
+
+pub fn World.apply<R,S,D>(mut w: World<R,S>, id: Entity, move data: D, f: (mut R,move D) -> ()) fails { hemoforge_core.Error } {
+    let .Some(k) = key(w,id) else { fail .Invalid }
+    let .Some(i) = w.rows.index_of(k) else { fail .Invalid }
+    let rows = w.rows.values_mut()
+    f(mut rows[i],move data)
+    w.revision = w.revision.wrapping_add(1)
+}
+
+pub fn World.count<R,S>(w: World<R,S>, matches: R -> bool) -> u64 {
+    let n: u64 = 0
+    for row in w.rows.values_view() {
+        if matches(row) { n += 1 }
+    }
+    n
+}
+
+test "lifetime exhaustion refuses mutation" {
+    let w: World<u64,u64> = World.new(1,1,0)
+    w.births = 4294967294
+    assert (try w.spawn(1)) is .Err(_)
+    assert w.valid() && w.len() == 0
+}

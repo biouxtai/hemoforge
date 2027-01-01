@@ -1,0 +1,9 @@
+namespace reject
+pub struct Holder<T> { pub items: Vec<T> }
+pub trait Writer<T> { fn put(p: Self,mut list: Holder<T>,move value: T) }
+pub struct Path {}
+impl<T: std.Storable> Writer<T> for Path {
+    fn put(p: Path,mut list: Holder<T>,move value: T) {
+        list.items.push(move value)
+    }
+}

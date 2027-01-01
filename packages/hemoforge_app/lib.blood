@@ -1,0 +1,77 @@
+namespace hemoforge_app
+
+pub const START: u8 = 0
+pub const FIXED: u8 = 1
+pub const UPDATE: u8 = 2
+pub const STOP: u8 = 255
+
+pub struct App<T: Discard> {
+    pub state: T
+    priv schedule: hemoforge_ecs.Schedule<T> = hemoforge_ecs.Schedule.new()
+    priv plugins: Vec<u8> = []
+    priv phase: u8 = 0
+}
+
+pub fn App.new<T>(move state: T) -> App<T> { App { state: move state } }
+
+/// Require dependencies to be installed before initialization.
+pub fn App.install<T>(mut a: App<T>, id: u8, deps: [u8], init: (mut T) -> ()) fails { hemoforge_core.Error } {
+    if a.phase != 0 || a.plugins.contains(id) { fail .Conflict }
+    for d in deps {
+        if !a.plugins.contains(d) { fail .Invalid }
+    }
+    init(mut a.state)
+    a.plugins.push(id)
+}
+
+pub fn App.add<T>(mut a: App<T>, stage: u8, f: fn(mut T) -> ()) fails { hemoforge_core.Error } {
+    if a.phase != 0 { fail .Conflict }
+    a.schedule.add(stage,f)?
+}
+
+pub fn App.start<T>(mut a: App<T>) fails { hemoforge_core.Error } {
+    if a.phase != 0 { fail .Conflict }
+    a.schedule.run(START,mut a.state)
+    a.phase = 1
+}
+
+pub fn App.run<T>(mut a: App<T>, stage: u8) fails { hemoforge_core.Error } {
+    if a.phase != 1 || stage == START { fail .Conflict }
+    a.schedule.run(stage,mut a.state)
+    if stage == STOP { a.phase = 2 }
+}
+
+priv fn inc(mut n: u64) { n += 1 }
+
+test "dependency and termination" {
+    let app: App<u64> = App.new(0)
+    app.install(1,[],inc)?
+    app.install(2,[1],inc)?
+    app.add(UPDATE,inc)?
+    app.start()?
+    app.run(UPDATE)?
+    app.run(STOP)?
+    assert app.state == 3
+    assert (try app.run(UPDATE)) is .Err(_)
+}
+
+pub fn App.running<T>(a: App<T>) -> bool { a.phase == 1 }
+
+priv fn twice(mut n: u64) { n *= 2 }
+
+test "registration order serializes writes" {
+    let a: App<u64> = App.new(1)
+    assert (try a.install(2,[1],inc)) is .Err(_)
+    assert a.state == 1
+    a.install(1,[],inc)?
+    assert (try a.install(1,[],inc)) is .Err(_)
+    a.add(3,inc)?
+    a.add(3,twice)?
+    a.start()?
+    assert (try a.start()) is .Err(_)
+    assert (try a.add(3,inc)) is .Err(_)
+    a.run(3)?
+    assert a.state == 6
+    a.run(STOP)?
+    assert !a.running()
+}

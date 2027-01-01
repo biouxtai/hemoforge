@@ -1,0 +1,153 @@
+=== probes/borrow.blood
+[access] rejected live_view: cannot mutate or move `w` while view `v` borrows it (borrowed at expr 1) — finish using `v` first or `.clone()` it (reject:reject.invalid) at reject/lib.blood:4:5 (expr 8)
+ --> reject/lib.blood:4:5
+  |
+4 |     w.remove(lab.Head {},id)
+ at reject/lib.blood:3:20 (expr 1): `v` borrows `w` here
+ --> reject/lib.blood:3:20
+  |
+3 |     let .Some(v) = w.get(lab.Head {},id) else { return false }
+error: 1 definition(s) refused
+=== probes/borrow_visit.blood
+[access] rejected view_escapes: borrowed view (borrowed at expr 6) (reject:reject.visit) at reject/lib.blood:5:45 (expr 10)
+ --> reject/lib.blood:5:45
+  |
+5 |         if items[j].view_of() is .Some(v) { f(move j,v.value) }
+ at reject/lib.blood:5:12 (expr 6): `v` borrows `items` here
+ --> reject/lib.blood:5:12
+  |
+5 |         if items[j].view_of() is .Some(v) { f(move j,v.value) }
+  hint: `v` holds a view of `items` past its lender: return `-> view T from { items }` to hand it back, keep an owned copy (`.to_owned()` on a `view`, `.to_vec()` on a `[T]` slice, or `.clone()` on a `str` slice or borrowed value), or take `move` if the caller can give it up
+error: 1 definition(s) refused
+=== probes/bound.blood
+[check] unsupported construct: generic_trait (reject.Select_u64_for_Head) (in reject/lib.blood:4:1)
+error: 1 definition(s) refused
+=== probes/clone.blood
+[access] rejected not_copyable: `.clone()` on a type parameter needs `std.Clone` in its bounds (`<T: std.Clone>`); `.copy()` needs a bitwise-copyable value: use `.clone()` for an owner, `.to_owned()` for a view, or mark the type `@derive(Copy)` when every field copies (reject:reject.clone_world) at reject/lib.blood:3:16 (expr 1)
+ --> reject/lib.blood:3:16
+  |
+3 |     let copy = w.clone()
+error: 1 definition(s) refused
+=== probes/conflict.blood
+[access] rejected aliased_call_arguments: argument 2 uses the same place argument 1 lends `mut` — pass two disjoint places, or `.clone()` the read side before the call; two arguments of this call reach the same `mut` owner: compute one into a local first (`let n = c.ns.clone(); f(mut c, move n)`) (reject:reject.conflict) at reject/lib.blood:3:31 (expr 0)
+ --> reject/lib.blood:3:31
+  |
+3 | pub fn conflict(mut n: u64) { edit(mut n,mut n) }
+error: 1 definition(s) refused
+=== probes/construct.blood
+[check] rejected privacy_violation: priv struct literal is sealed to its own package and namespace: call a function from there that does this (reject.fake) at reject/lib.blood:3:5 (expr 0)
+ --> reject/lib.blood:3:5
+  |
+3 |     lab.Entity { slot: 1, ..id }
+error: 1 definition(s) refused
+=== probes/escape.blood
+[access] rejected region_escape_return: a slice or view leaves the `Arena` block that supplies it: return an owned value (`.to_vec()` on a `[T]` slice, `.to_owned()` on a `view`, or `.clone()` on a `str` slice or borrowed value), or keep the scan inside the block (reject:reject.scratch) at reject/lib.blood:3:5 (expr 0)
+ --> reject/lib.blood:3:5
+  |
+3 |     provide { std.mem.Arena } { std.slice.new(2,0) }
+error: 1 definition(s) refused
+=== probes/generic_method.blood
+[load] rejected not_built_yet: trait_call (reject/lib.blood) at reject/lib.blood:2:19
+ --> reject/lib.blood:2:19
+  |
+2 | pub trait Probe { fn includes<T>(s: Self) -> bool }
+=== probes/invalidated.blood
+[access] rejected call_aliases: call mutably borrows `w` while another argument also uses it (borrowed at expr 4) — hoist one argument into a `let` before the call (reject:reject.invalid) at reject/lib.blood:3:5 (expr 0)
+ --> reject/lib.blood:3:5
+  |
+3 |     w.each(lab.Head {}) { move id, n => w.despawn(id)
+4 |         () }
+ at reject/lib.blood:3:25 (expr 4): borrows `w` here
+ --> reject/lib.blood:3:25
+  |
+3 |     w.each(lab.Head {}) { move id, n => w.despawn(id)
+4 |         () }
+ at reject/lib.blood:3:5 (expr 1): mutably borrows `w` here
+ --> reject/lib.blood:3:5
+  |
+3 |     w.each(lab.Head {}) { move id, n => w.despawn(id)
+error: 1 definition(s) refused
+=== probes/layer.blood
+[check] rejected layer_captures_borrow: a layer cannot capture a `mut` parameter: pass values by `view` (read-only) or `move` (owned by the layer), write a trait whose ops take `mut` explicitly, or hold mutable layer state in a `Mutex<T>` or `Atomic<T>` (reject.State) at reject/lib.blood:3:1
+ --> reject/lib.blood:3:1
+  |
+3 | pub layer State(mut n: u64): Read { fn value() -> u64 { n } }
+error: 1 definition(s) refused
+=== probes/linear.blood
+[access] rejected linear_not_consumed: linear value `w` must be consumed before scope exit; a `linear` value must be consumed exactly once: pass it on to the function that consumes it (`close(move x)`, `send(move x)`), or return it (reject:reject.abandoned) at reject/lib.blood:2:46 (expr 0)
+ --> reject/lib.blood:2:46
+  |
+2 | pub fn abandoned(move w: lab.World<lab.End>) {}
+  hint: consume `w` on every exit path (e.g. `close(move w)` or return it)
+error: 1 definition(s) refused
+=== probes/nominal.blood
+[check] rejected type_mismatch: expected `B`, found `A` (reject.convert) at reject/lib.blood:3:53 (expr 5)
+ --> reject/lib.blood:3:53
+  |
+3 |     if std.mem.same_type<A,B>() { return .Some(move a) }
+error: 1 definition(s) refused
+=== probes/overlap.blood
+[check] rejected overlapping_impl: conflicting impl with unifiable Self type for the same trait (reject.At_bool_for_Link) (in reject/lib.blood:4:1)
+[check] rejected overlapping_impl: conflicting impl with unifiable Self type for the same trait (reject.At_u64_for_Link) (in reject/lib.blood:7:1)
+error: 2 definition(s) refused
+=== probes/query_escape.blood
+[access] rejected view_escapes: borrowed view (borrowed at expr 7) (reject:reject.invalid) at reject/lib.blood:5:82 (expr 7)
+ --> reject/lib.blood:5:82
+  |
+5 |     w.each<lab.Link<str,lab.End>,str,lab.Head>(lab.Head {}) { move _key, text => views.push(Loan { text }) }
+ at reject/lib.blood:5:82 (expr 7): borrowed here
+ --> reject/lib.blood:5:82
+  |
+5 |     w.each<lab.Link<str,lab.End>,str,lab.Head>(lab.Head {}) { move _key, text => views.push(Loan { text }) }
+  hint: `views` is a borrowed view kept past its lender: keep an owned copy where it is kept (`.to_owned()` on a `view`, `.to_vec()` on a `[T]` slice, or `.clone()` on a `str` slice or borrowed value), give the owner up with `move` if the caller can, or return `-> view T from { <parameter> }` to hand that parameter back
+error: 1 definition(s) refused
+=== probes/runtime_id.blood
+[load] rejected unbound_name: std.rt.alloc_unique_id (reject/lib.blood) at reject/lib.blood:2:25
+ --> reject/lib.blood:2:25
+  |
+2 | pub fn fresh() -> u64 { std.rt.alloc_unique_id() }
+=== probes/seal.blood
+[check] rejected privacy_violation: @sealed trait `lab.Stores` is sealed to its own package and namespace: only an `impl` there (or its own same-home primary `@deriver`) can implement it (reject.lab_Stores_for_Fake) at reject/lib.blood:3:1
+ --> reject/lib.blood:3:1
+  |
+3 | impl lab.Stores for Fake {
+error: 1 definition(s) refused
+=== probes/stored_service.blood
+[check] rejected second_class_closure: cannot store named `fn` `rate` as a `fn(...)` value because `rate` declares `needs { ... }`; `fn(...)` values cannot carry ambient services (call `rate` directly, or pass it to a `T -> R` closure parameter) (reject.stored) at reject/lib.blood:4:34 (expr 0)
+ --> reject/lib.blood:4:34
+  |
+4 | pub fn stored() -> fn() -> u64 { rate }
+error: 1 definition(s) refused
+=== probes/trait_write.blood
+[access] rejected view_escapes: put keeps a borrow in param 1 (reject:reject.Writer_for_Path) at reject/lib.blood:7:9 (expr 0)
+ --> reject/lib.blood:7:9
+  |
+7 |         list.items.push(move value)
+error: 1 definition(s) refused
+=== probes/unregistered.blood
+[check] rejected trait_impl: no impl of `lab.Select` for `lab.Head` (reject.missing) at reject/lib.blood:3:5 (expr 0)
+ --> reject/lib.blood:3:5
+  |
+3 |     w.get(lab.Head {},id)
+  hint: neither `lab.Select` nor `lab.Head` belongs to this package: wrap it in a local `struct` and implement `lab.Select` (with its type arguments) for that struct, or add the `impl` in the trait's or type's package
+error: 1 definition(s) refused
+=== probes/unwired.blood
+[check] rejected service_wiring: this call needs `reject.Clock`, which the enclosing definition does not hold — write `needs { reject.Clock }` on it, or provide it at the root (reject.read) at reject/lib.blood:3:24 (expr 0)
+ --> reject/lib.blood:3:24
+  |
+3 | pub fn read() -> u64 { Clock.value() }
+  hint: add `needs { reject.Clock }` after the return type (`fn f(...) -> R needs { reject.Clock }`), or at `main` or `test` provide a layer (`provide { MyLayer } { ... }`) or an `extern service` directly
+error: 1 definition(s) refused
+=== probes/world_alias.blood
+[access] rejected aliased_call_arguments: argument 2 uses the same place argument 1 lends `mut` — pass two disjoint places, or `.clone()` the read side before the call; two arguments of this call reach the same `mut` owner: compute one into a local first (`let n = c.ns.clone(); f(mut c, move n)`) (reject:reject.conflict) at reject/lib.blood:7:46 (expr 0)
+ --> reject/lib.blood:7:46
+  |
+7 | pub fn conflict(mut w: lab.World<lab.End>) { pair(mut w,mut w) }
+error: 1 definition(s) refused
+=== probes/wrong_type.blood
+[check] rejected trait_impl: no impl of `lab.Select` for `lab.Head` (reject.wrong) at reject/lib.blood:3:5 (expr 0)
+ --> reject/lib.blood:3:5
+  |
+3 |     w.put(lab.Head {},id,true)
+  hint: neither `lab.Select` nor `lab.Head` belongs to this package: wrap it in a local `struct` and implement `lab.Select` (with its type arguments) for that struct, or add the `impl` in the trait's or type's package
+error: 1 definition(s) refused

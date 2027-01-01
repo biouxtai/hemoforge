@@ -1,0 +1,44 @@
+namespace meter
+
+pub fn report(name: str, d: std.perf.SpanDelta, result: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let misses = if d.hw.cache_misses is .Some(m) { "$m" } else { "-" }
+    std.sys.Stdio.write_out("$name ${d.elapsed_ns} ${d.allocs} ${d.heap_bytes} ${d.buffer_copies} $misses $result\n")?
+}
+
+pub fn size(name: str) -> u64 {
+    match name {
+        "1000" => 1000
+        "10000" => 10000
+        "100000" => 100000
+        "1000000" => 1000000
+        _ => 0
+    }
+}
+
+pub fn left(i: u64, dense: bool) -> bool { dense || (i + 37) % 64 == 0 }
+pub fn right(i: u64, dense: bool) -> bool { dense || ((i + 37) / 64) % 4 == 0 }
+
+@derive(Copy)
+pub struct A { pub n: u64 }
+@derive(Copy)
+pub struct B { pub n: u64 }
+@derive(Copy)
+pub struct Cold0 { pub n: u64 }
+@derive(Copy)
+pub struct Cold1 { pub n: u64 }
+@derive(Copy)
+pub struct Cold2 { pub n: u64 }
+@derive(Copy)
+pub struct Cold3 { pub n: u64 }
+@derive(Copy)
+pub struct Cold4 { pub n: u64 }
+@derive(Copy)
+pub struct Cold5 { pub n: u64 }
+@derive(Copy)
+pub struct Cold6 { pub n: u64 }
+@derive(Copy)
+pub struct Cold7 { pub n: u64 }
+@derive(Copy)
+pub struct Cold8 { pub n: u64 }
+@derive(Copy)
+pub struct Cold9 { pub n: u64 }

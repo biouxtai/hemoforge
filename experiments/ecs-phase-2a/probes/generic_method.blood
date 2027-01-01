@@ -1,0 +1,2 @@
+namespace reject
+pub trait Probe { fn includes<T>(s: Self) -> bool }

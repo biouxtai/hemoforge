@@ -1,0 +1,11 @@
+namespace hemoforge_core
+
+@derive(Copy, Eq, Show)
+pub enum Error { Capacity, Invalid, Conflict, Cycle }
+
+pub type Limit = u64 where self > 0 && self <= 1000000
+
+test "checked budgets" {
+    assert Limit.check(0) is .None
+    assert Limit.check(1000001) is .None
+}

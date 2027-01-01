@@ -1,0 +1,4 @@
+namespace reject
+pub fn fake(id: lab.Entity) -> lab.Entity {
+    lab.Entity { slot: 1, ..id }
+}

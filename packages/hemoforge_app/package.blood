@@ -1,0 +1,4 @@
+Package { name: "hemoforge_app", version: "0.1.0", deps: [
+    Dep { name: "hemoforge_core" }
+    Dep { name: "hemoforge_ecs" }
+] }

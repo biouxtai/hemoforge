@@ -1,0 +1,21 @@
+namespace lab
+
+/// Slot-aligned optional column. Growth follows the highest populated slot.
+priv struct Direct<T> { priv cells: Vec<Option<Cell<T>>> = [] }
+
+pub fn Direct.write<T: std.Storable>(mut d: Direct<T>, move cell: Cell<T>) -> Option<T> {
+    let i = cell.slot
+    let need = i + 1
+    if d.cells.len() < need {
+        d.cells.reserve(need - d.cells.len())
+        while d.cells.len() < need { d.cells.push(.None) }
+    }
+    let old = std.mem.replace(mut d.cells[i],.Some(move cell))?
+    .Some(move old.value)
+}
+
+pub fn Direct.erase<T: std.Storable>(mut d: Direct<T>, i: u64) -> Option<T> {
+    if i >= d.cells.len() { return .None }
+    let old = d.cells[i].take()?
+    .Some(move old.value)
+}

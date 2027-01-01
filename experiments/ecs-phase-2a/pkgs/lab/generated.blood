@@ -1,0 +1,59 @@
+namespace lab
+
+/// Sparse reverse index with compiler-generated slot, value and tick vectors.
+/// The generated owner and its positional keys never leave this module.
+priv struct Fields<T: Discard> {
+    priv positions: Vec<u64> = []
+    priv rows: Cell.SoA<T> = Cell.SoA.new()
+}
+
+pub fn Fields.find<T>(s: Fields<T>, i: u64) -> Option<u64> {
+    if i >= s.positions.len() || s.positions[i] == 0 { return .None }
+    let at = s.positions[i] - 1
+    let slots = s.rows.view_of().slot
+    assert at < slots.len() && slots[at] == i
+    .Some(at)
+}
+
+pub fn Fields.write<T: std.Storable>(mut s: Fields<T>, move cell: Cell<T>) -> Option<T> {
+    let i = cell.slot
+    if s.find(i) is .Some(at) {
+        let cols = s.rows.view_of_mut()
+        cols.tick[at] = cell.tick
+        return .Some(std.mem.replace(mut cols.value[at],move cell.value))
+    }
+    let need = i + 1
+    if s.positions.len() < need {
+        s.positions.reserve(need - s.positions.len())
+        while s.positions.len() < need { s.positions.push(0) }
+    }
+    s.rows.push(move cell)
+    s.positions[i] = s.rows.len()
+    .None
+}
+
+pub fn Fields.erase<T>(mut s: Fields<T>, i: u64) -> Option<T> {
+    let at = s.find(i)?
+    let removed = s.rows.swap_remove(at) ?? return .None
+    s.positions[i] = 0
+    let slots = s.rows.view_of().slot
+    if at < slots.len() {
+        let moved = slots[at]
+        assert moved < s.positions.len()
+        s.positions[moved] = at + 1
+    }
+    .Some(move removed.value)
+}
+
+pub fn Fields.valid<T>(s: Fields<T>, live: [bool]) -> bool {
+    let slots = s.rows.view_of().slot
+    for j in 0..slots.len() {
+        let i = slots[j]
+        if i >= s.positions.len() || s.positions[i] != j + 1 || i >= live.len() || !live[i] { return false }
+    }
+    for i in 0..s.positions.len() {
+        let p = s.positions[i]
+        if p > 0 && (p > slots.len() || slots[p-1] != i) { return false }
+    }
+    true
+}

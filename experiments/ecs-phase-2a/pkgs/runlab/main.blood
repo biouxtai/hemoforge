@@ -1,0 +1,197 @@
+namespace runlab
+
+priv fn storage<T,N>(marker: T, layout: lab.Layout, move rest: N) -> lab.Link<T,N> {
+    lab.add(layout,move rest)
+}
+
+pub service Tuning { fn coefficient() -> u64 }
+pub layer Tuning.Fixed: Tuning { fn coefficient() -> u64 { 37 } }
+
+priv fn resource(n: u64) -> u64 needs { Tuning } {
+    let total: u64 = 0
+    for _ in 0..n { total += Tuning.coefficient().black_box() }
+    total
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, lab.Fault } {
+    let args = std.os.args()
+    if args.len() != 3 { fail .Invalid }
+    let n = meter.size(args[0])
+    if n == 0 { fail .Invalid }
+    let dense = args[1] == "dense"
+    let hw = std.perf.HwCounters.open()
+    defer std.perf.HwCounters.close(move hw)
+    let fast: lab.Layout = match args[2] {
+        "packed" | "tiered" => .Packed
+        "aligned" | "mixed" | "split" => .Aligned
+        "keyed" => .Keyed
+        "generated" | "columns" => .Generated
+        _ => fail .Invalid
+    }
+    let cold: lab.Layout = match args[2] {
+        "aligned" => .Aligned
+        "generated" => .Generated
+        "packed" | "mixed" => .Packed
+        _ => .Keyed
+    }
+    let base = lab.End {}
+    let l9 = storage(meter.Cold9 { n: 0 },cold,move base)
+    let l8 = storage(meter.Cold8 { n: 0 },cold,move l9)
+    let l7 = storage(meter.Cold7 { n: 0 },cold,move l8)
+    let l6 = storage(meter.Cold6 { n: 0 },cold,move l7)
+    let l5 = storage(meter.Cold5 { n: 0 },cold,move l6)
+    let l4 = storage(meter.Cold4 { n: 0 },cold,move l5)
+    let l3 = storage(meter.Cold3 { n: 0 },cold,move l4)
+    let l2 = storage(meter.Cold2 { n: 0 },cold,move l3)
+    let l1 = storage(meter.Cold1 { n: 0 },cold,move l2)
+    let l0 = storage(meter.Cold0 { n: 0 },cold,move l1)
+    let stores = storage(meter.A { n: 0 },fast,storage(meter.B { n: 0 },fast,move l0))
+    let scope_ids = lab.realm(16)?
+    defer lab.finish(move scope_ids)
+    let w = lab.open(mut scope_ids,move stores,1,1000000)?
+    defer lab.close(move w)
+    let a = lab.Head {}
+    let b = lab.Tail { path: a }
+    let c0 = lab.Tail { path: b }
+    let c1 = lab.Tail { path: c0 }
+    let c2 = lab.Tail { path: c1 }
+    let c3 = lab.Tail { path: c2 }
+    let c4 = lab.Tail { path: c3 }
+    let c5 = lab.Tail { path: c4 }
+    let c6 = lab.Tail { path: c5 }
+    let c7 = lab.Tail { path: c6 }
+    let c8 = lab.Tail { path: c7 }
+    let c9 = lab.Tail { path: c8 }
+    let ids: Vec<lab.Entity> = []
+
+    let span_spawn = hw.span()
+    for _ in 0..n {
+        let .Ok(id) = try w.spawn() else { assert false
+            break }
+        ids.push(id)
+    }
+    meter.report("spawn",std.perf.Span.end_with(move span_spawn,hw),ids.len())?
+
+    let writes: u64 = 0
+    let span_populate = hw.span()
+    for i in 0..n {
+        let id = ids[i]
+        if meter.left(i,dense) {
+            let left = meter.A { n: i + 1 }
+            assert w.put(a,id,left) is .Ok(.None)
+            writes += 1
+        }
+        if meter.right(i,dense) {
+            let right = meter.B { n: i + 2 }
+            assert w.put(b,id,right) is .Ok(.None)
+            writes += 1
+        }
+    }
+    meter.report("populate",std.perf.Span.end_with(move span_populate,hw),writes)?
+
+    let cold_count: u64 = 0
+    let span_cold = hw.span()
+    for i in 0..n {
+        if (i + 37) % 256 == 0 {
+            let id = ids[i]
+            assert w.put(c0,id,meter.Cold0 { n: i }) is .Ok(.None)
+            assert w.put(c1,id,meter.Cold1 { n: i }) is .Ok(.None)
+            assert w.put(c2,id,meter.Cold2 { n: i }) is .Ok(.None)
+            assert w.put(c3,id,meter.Cold3 { n: i }) is .Ok(.None)
+            assert w.put(c4,id,meter.Cold4 { n: i }) is .Ok(.None)
+            assert w.put(c5,id,meter.Cold5 { n: i }) is .Ok(.None)
+            assert w.put(c6,id,meter.Cold6 { n: i }) is .Ok(.None)
+            assert w.put(c7,id,meter.Cold7 { n: i }) is .Ok(.None)
+            assert w.put(c8,id,meter.Cold8 { n: i }) is .Ok(.None)
+            assert w.put(c9,id,meter.Cold9 { n: i }) is .Ok(.None)
+            cold_count += 10
+        }
+    }
+    meter.report("cold",std.perf.Span.end_with(move span_cold,hw),cold_count)?
+    for i in 0..n {
+        if (i + 37) % 256 == 0 {
+            assert w.get(c0,ids[i]) is .Some(v0) && v0.n == i
+            assert w.get(c1,ids[i]) is .Some(v1) && v1.n == i
+            assert w.get(c2,ids[i]) is .Some(v2) && v2.n == i
+            assert w.get(c3,ids[i]) is .Some(v3) && v3.n == i
+            assert w.get(c4,ids[i]) is .Some(v4) && v4.n == i
+            assert w.get(c5,ids[i]) is .Some(v5) && v5.n == i
+            assert w.get(c6,ids[i]) is .Some(v6) && v6.n == i
+            assert w.get(c7,ids[i]) is .Some(v7) && v7.n == i
+            assert w.get(c8,ids[i]) is .Some(v8) && v8.n == i
+            assert w.get(c9,ids[i]) is .Some(v9) && v9.n == i
+        }
+    }
+
+    let single: u64 = 0
+    let span_single = hw.span()
+    w.each(a) { move _id, value =>
+        let x: meter.A = value
+        single += 1099511627776 + x.n
+    }
+    meter.report("single",std.perf.Span.end_with(move span_single,hw),single)?
+
+    let paired: u64 = 0
+    let span_paired = hw.span()
+    w.each(a) { move id, value =>
+        let x: meter.A = value
+        if w.get(b,id) is .Some(y) { paired += 1099511627776 + x.n + y.n }
+    }
+    meter.report("paired",std.perf.Span.end_with(move span_paired,hw),paired)?
+
+    let filtered: u64 = 0
+    let span_filtered = hw.span()
+    w.each(a) { move id, value =>
+        let x: meter.A = value
+        if w.get(b,id) is .Some(y) && y.n % 3 == 0 { filtered += 1099511627776 + x.n + y.n }
+    }
+    meter.report("filtered",std.perf.Span.end_with(move span_filtered,hw),filtered)?
+    let since = w.version()
+
+    let churn: u64 = 0
+    let span_churn = hw.span()
+    for i in 0..n {
+        if meter.left(i,dense) && i % 3 == 0 {
+            let id = ids[i]
+            let old = w.remove(a,id)
+            if old is .Some(prev) { churn += 1099511627776 + prev.n }
+            let next = meter.A { n: i + 2 }
+            assert w.put(a,id,next) is .Ok(.None)
+        }
+    }
+    meter.report("churn",std.perf.Span.end_with(move span_churn,hw),churn)?
+
+    let changed: u64 = 0
+    let span_changed = hw.span()
+    for id in ids { if w.changed(a,id,since) { changed += 1 } }
+    meter.report("changed",std.perf.Span.end_with(move span_changed,hw),changed)?
+
+    let after: u64 = 0
+    let span_after = hw.span()
+    w.each(a) { move _id, value =>
+        let x: meter.A = value
+        after += 1099511627776 + x.n
+    }
+    meter.report("after",std.perf.Span.end_with(move span_after,hw),after)?
+
+    let reads: u64 = 0
+    let span_resource = hw.span()
+    provide { Tuning.Fixed } { reads = resource(n) }
+    meter.report("resource",std.perf.Span.end_with(move span_resource,hw),reads)?
+
+    let gone: u64 = 0
+    let span_despawn = hw.span()
+    for id in ids {
+        if w.despawn(id) { gone += 1 }
+    }
+    meter.report("despawn",std.perf.Span.end_with(move span_despawn,hw),gone)?
+
+    let rejected: u64 = 0
+    let span_stale = hw.span()
+    for id in ids {
+        if !w.alive(id) { rejected += 1 }
+    }
+    meter.report("stale",std.perf.Span.end_with(move span_stale,hw),rejected)?
+    assert w.valid()
+}
+

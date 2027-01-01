@@ -1,0 +1,55 @@
+namespace lab
+
+@derive(Copy)
+priv struct Pending<T> { priv id: Entity, priv value: T }
+
+/// A bounded typed write log. Enqueue during reads. Commit consumes the log,
+/// applies in insertion order and returns either displaced or rejected values.
+pub struct Batch<T> {
+    priv limit: Limit
+    priv items: Vec<Pending<T>> = []
+}
+
+pub fn Batch.new<T>(limit: Limit) -> Batch<T> { Batch { limit } }
+
+pub fn Batch.queue<T: std.Storable,L>(mut batch: Batch<T>, w: World<L>, id: Entity, move value: T) -> Option<T> {
+    if !w.alive(id) || batch.items.len() >= batch.limit { return .Some(move value) }
+    batch.items.push(Pending { id, value: move value })
+    .None
+}
+
+pub fn Batch.commit<T: std.Storable,L,P: Select<T,L>>(move batch: Batch<T>, mut w: World<L>, path: P) -> Vec<Result<Option<T>,T>> {
+    let receipts: Vec<Result<Option<T>,T>> = []
+    receipts.reserve(batch.items.len())
+    for entry in move batch.items {
+        receipts.push(w.put(path,entry.id,move entry.value))
+    }
+    receipts
+}
+
+test "typed FIFO retains rejected writes and never resurrects" {
+    for mode in [Layout.Packed,Layout.Aligned,Layout.Keyed,Layout.Generated] {
+        let stores: Link<str,End> = add(mode,End {})
+        let ids = realm(1)?
+        defer finish(move ids)
+        let w = open(mut ids,move stores,77,2)?
+        defer close(move w)
+        let a = w.spawn()?
+        let b = w.spawn()?
+        let pending: Batch<str> = Batch.new(3)
+        assert pending.queue(w,a,"first") is .None
+        assert pending.queue(w,b,"stale") is .None
+        assert pending.queue(w,a,"last") is .None
+        assert pending.queue(w,a,"full") == .Some("full")
+        assert w.get(Head {},a) is .None
+        assert w.despawn(b)
+        let c = w.spawn()?
+        let results = Batch.commit(move pending,mut w,Head {})
+        assert results.len() == 3
+        assert results[0] is .Ok(.None)
+        assert results[1] is .Err(v) && v == "stale"
+        assert results[2] is .Ok(.Some(prior)) && prior == "first"
+        assert w.get(Head {},a) is .Some(last) && last == "last"
+        assert w.get(Head {},c) is .None && w.valid()
+    }
+}

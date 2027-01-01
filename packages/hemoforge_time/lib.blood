@@ -1,0 +1,95 @@
+namespace hemoforge_time
+
+pub type Period = u64 where self > 0 && self <= 3600000000000
+pub type Rate = u64 where self <= 10000
+
+@derive(Copy)
+pub struct Clock {
+    pub step: Period
+    pub cap: hemoforge_core.Limit = 8
+    pub paused: bool = false
+    pub permille: Rate = 1000
+    pub elapsed: u64 = 0
+    pub delta: u64 = 0
+    pub carry: u64 = 0
+    pub fraction: u64 = 0
+}
+
+/// Nanoseconds. Drop whole excess steps and retain the fractional step.
+pub fn Clock.advance(mut c: Clock, ns: u64) -> u64 fails { hemoforge_core.Error } {
+    if ns > 3600000000000 || c.fraction >= 1000 || c.carry > 3600000000000 { fail .Invalid }
+    if c.paused {
+        c.delta = 0
+        return 0
+    }
+    let scaled = ns * c.permille + c.fraction
+    let delta = scaled / 1000
+    if std.u64.MAX - c.elapsed < delta { fail .Capacity }
+    c.delta = delta
+    c.elapsed += delta
+    c.fraction = scaled % 1000
+    let total = c.carry + delta
+    c.carry = total % c.step
+    let ticks = total / c.step
+    if ticks > c.cap { c.cap } else { ticks }
+}
+
+pub fn real() -> std.time.Timer needs { std.sys.Clock } { std.time.Timer.start() }
+
+@derive(Copy)
+pub struct Timer {
+    pub period: Period
+    pub repeat: bool = false
+    pub progress: u64 = 0
+}
+
+pub fn Timer.tick(mut t: Timer, ns: u64) -> u64 {
+    if t.progress >= t.period { return 0 }
+    let left = t.period - t.progress
+    if ns < left {
+        t.progress += ns
+        return 0
+    }
+    if !t.repeat {
+        t.progress += left
+        return 1
+    }
+    t.progress = (ns - left) % t.period
+    1 + (ns - left) / t.period
+}
+
+test "scaled catchup" {
+    let c = Clock { step: 10, cap: 2, permille: 500 }
+    assert c.advance(75)? == 2
+    c.paused = true
+    assert c.advance(20)? == 0
+    c.paused = false
+    assert c.advance(5)? == 1
+    assert c.elapsed == 40
+    let t = Timer { period: 3, repeat: true }
+    assert t.tick(10) == 3
+    assert t.tick(2) == 1
+}
+
+test "fixed overstep and checked overflow" {
+    let c = Clock { step: 2000000000 }
+    assert c.advance(1000000000)? == 0
+    assert c.carry == 1000000000
+    assert c.advance(1000000000)? == 1
+    assert c.carry == 0
+    c.elapsed = std.u64.MAX
+    assert (try c.advance(1)) is .Err(_)
+    assert c.elapsed == std.u64.MAX
+    let once = Timer { period: 1 }
+    assert once.tick(std.u64.MAX) == 1
+    assert once.tick(1) == 0
+}
+
+test "clock service under simulated time" {
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.set_step(std.time.nanos(0))
+        let timer = real()
+        std.sys.Clock.Test.advance(std.time.nanos(17))
+        assert timer.elapsed_ns() == 17
+    }
+}

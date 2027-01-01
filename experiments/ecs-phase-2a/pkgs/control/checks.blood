@@ -1,0 +1,70 @@
+namespace control
+
+@derive(Copy, std.Name)
+pub enum Operation { Read, Write }
+
+pub service Weight { fn value() -> u64 }
+pub layer Weight.Base: Weight { fn value() -> u64 { 4 } }
+pub layer Weight.Double: Weight needs { Weight } {
+    fn value() -> u64 { Weight.value() * 2 }
+}
+
+priv fn weight() -> u64 needs { Weight } { Weight.value() }
+
+test "scoped provider and generated names" {
+    provide { Weight.Base, Weight.Double } { assert weight() == 8 }
+    let op: Operation = .Read
+    assert op.name() == "read"
+    provide { std.mem.Arena } {
+        let scratch: [u64] = std.slice.new(16,0)
+        scratch[7] = 1
+        assert scratch[7] == 1
+    }
+}
+
+@derive(Copy)
+priv struct Fields { pub a: u64, pub b: u64 }
+priv fn bump(mut x: u64, mut y: u64) {
+    x += 1
+    y += 2
+}
+
+test "disjoint fields and scoped query" {
+    let pair = Fields { a: 0, b: 0 }
+    bump(mut pair.a,mut pair.b)
+    assert pair.a == 1 && pair.b == 2
+    let list: lab.Link<u64,lab.End> = lab.add(.Packed,lab.End {})
+    let scope_ids = lab.realm(16)?
+    defer lab.finish(move scope_ids)
+    let w = lab.open(mut scope_ids,move list,0,1)?
+    defer lab.close(move w)
+    let id = w.spawn()?
+    assert w.put(lab.Head {},id,9) is .Ok(_)
+    let remove: Vec<lab.Entity> = []
+    w.each(lab.Head {}) { move e, n =>
+        let value: u64 = n
+        if value == 9 { remove.push(e) }
+    }
+    for e in remove { assert w.defer_remove(e) }
+    assert w.flush() == 1
+}
+
+priv fn flush_both(mut a: lab.World<lab.End>, mut b: lab.World<lab.End>) {
+    a.flush()
+    b.flush()
+    ()
+}
+
+test "two independently owned worlds permit exclusive calls" {
+    let issuer = lab.realm(2)?
+    defer lab.finish(move issuer)
+    let a = lab.open(mut issuer,lab.End {},0,1)?
+    defer lab.close(move a)
+    let b = lab.open(mut issuer,lab.End {},0,1)?
+    defer lab.close(move b)
+    let x = a.spawn()?
+    let y = b.spawn()?
+    assert a.defer_remove(x) && b.defer_remove(y)
+    flush_both(mut a,mut b)
+    assert !a.alive(x) && !b.alive(y)
+}

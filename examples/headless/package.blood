@@ -1,0 +1,6 @@
+Package {
+    name: "headless"
+    version: "0.1.0"
+    entry: "headless.main"
+    deps: [Dep { name: "hemoforge" }, Dep { name: "hemoforge_core" }, Dep { name: "hemoforge_ecs" }, Dep { name: "hemoforge_math" }, Dep { name: "math", source: .Blood }, Dep { name: "hemoforge_app" }, Dep { name: "hemoforge_time" }, Dep { name: "hemoforge_transform" }]
+}

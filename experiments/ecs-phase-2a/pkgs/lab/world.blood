@@ -1,0 +1,207 @@
+namespace lab
+
+@derive(Copy, Eq, Show)
+pub enum Fault { Duplicate, Invalid, Full, Exhausted }
+
+@derive(Copy, Eq)
+pub struct Entity {
+    priv owner: Owner
+    priv slot: u64
+    priv generation: u64
+}
+
+@derive(Copy)
+priv struct Slot { priv live: bool, priv generation: u64 }
+
+pub type Limit = u64 where self > 0 && self <= 1000000
+
+@derive(Copy, Eq)
+priv struct Owner { priv root: u64, priv serial: u64 }
+
+/// Keep one issuer for an application lifetime. The runtime root ID distinguishes
+/// separate issuers. A drained issuer cannot reset while old handles survive.
+pub linear struct Realm {
+    priv root: u64
+    priv issued: u64
+    priv budget: u64
+}
+
+pub fn realm(budget: u64) -> Realm fails { Fault } {
+    let root = std.sync.next_unique_id()
+    if root == 0 { fail .Exhausted }
+    Realm { root, issued: 0, budget }
+}
+
+pub fn finish(move ids: Realm) { let Realm { .. } = move ids }
+
+/// The caller's domain is metadata only. Linear ownership prevents cloning a live world.
+pub linear struct World<L> {
+    priv owner: Owner
+    priv domain: u64
+    priv limit: Limit
+    priv last_generation: u64
+    priv slots: Vec<Slot> = []
+    priv free: Vec<u64> = []
+    priv pending: Vec<Entity> = []
+    priv tick: u64 = 0
+    priv stores: L
+}
+
+pub fn open<L: Stores>(mut ids: Realm, move stores: L, domain: u64, limit: Limit, last_generation: u64 = std.u64.MAX) -> World<L> fails { Fault } {
+    if !stores.unique() { fail .Duplicate }
+    if last_generation == 0 { fail .Invalid }
+    if ids.issued == ids.budget { fail .Exhausted }
+    ids.issued += 1
+    let owner = Owner { root: ids.root, serial: ids.issued }
+    World { owner, domain, limit, last_generation, stores: move stores }
+}
+
+pub fn close<L>(move w: World<L>) { let World { .. } = move w }
+
+pub fn World.alive<L>(w: World<L>, id: Entity) -> bool {
+    id.owner == w.owner && id.slot < w.slots.len() && w.slots[id.slot].live &&
+        w.slots[id.slot].generation == id.generation
+}
+
+pub fn World.spawn<L>(mut w: World<L>) -> Entity fails { Fault } {
+    if w.free.try_pop() is .Some(i) {
+        assert i < w.slots.len() && !w.slots[i].live
+        w.slots[i].live = true
+        return Entity { owner: w.owner, slot: i, generation: w.slots[i].generation }
+    }
+    let i = w.slots.len()
+    if i >= w.limit { fail .Full }
+    w.slots.push(Slot { live: true, generation: 1 })
+    Entity { owner: w.owner, slot: i, generation: 1 }
+}
+
+pub fn World.despawn<L: Stores>(mut w: World<L>, id: Entity) -> bool {
+    if !w.alive(id) { return false }
+    let i = id.slot
+    w.stores.clear_slot(i)
+    w.slots[i].live = false
+    if id.generation < w.last_generation {
+        w.slots[i].generation += 1
+        w.free.push(i)
+    } else {
+        w.slots[i].generation = 0
+    }
+    true
+}
+
+pub fn World.defer_remove<L>(mut w: World<L>, id: Entity) -> bool {
+    if !w.alive(id) || w.pending.len() >= w.limit { return false }
+    w.pending.push(id)
+    true
+}
+
+/// FIFO. Commands become visible here. Stale or duplicate targets count as no-ops.
+pub fn World.flush<L: Stores>(mut w: World<L>) -> u64 {
+    let batch = std.mem.take(mut w.pending)
+    let n: u64 = 0
+    for id in batch { if w.despawn(id) { n += 1 } }
+    n
+}
+
+pub fn World.version<L>(w: World<L>) -> u64 { w.tick }
+
+pub fn World.get<L,T,P: Select<T,L>>(w: World<L>, p: P, id: Entity) -> Option<view T> from { w } {
+    if !w.alive(id) { return .None }
+    let col = p.column(w.stores)
+    if col.layout == .Generated {
+        let at = col.fields.find(id.slot)?
+        let values = col.fields.rows.view_of().value
+        return .Some(values[at])
+    }
+    let c = col.cell(id.slot)?
+    .Some(c.value)
+}
+
+pub fn World.changed<L,T,P: Select<T,L>>(w: World<L>, p: P, id: Entity, since: u64) -> bool {
+    if !w.alive(id) { return false }
+    let col = p.column(w.stores)
+    if col.layout == .Generated {
+        let .Some(at) = col.fields.find(id.slot) else { return false }
+        return col.fields.rows.view_of().tick[at] > since
+    }
+    let .Some(c) = col.cell(id.slot) else { return false }
+    c.tick > since
+}
+
+/// A rejected insert returns ownership. Success returns the previous payload.
+pub fn World.put<L,T: std.Storable,P: Select<T,L>>(mut w: World<L>, p: P, id: Entity, move value: T) -> Result<Option<T>,T> {
+    if !w.alive(id) || w.tick == std.u64.MAX { return .Err(move value) }
+    w.tick += 1
+    .Ok(write_cell(mut w.stores,p,Cell { slot: id.slot, value: move value, tick: w.tick }))
+}
+
+pub fn World.remove<L,T,P: Select<T,L>>(mut w: World<L>, p: P, id: Entity) -> Option<T> {
+    if !w.alive(id) { return .None }
+    p.erase(mut w.stores,id.slot)
+}
+
+/// Read only the occupied prefix for packed columns. Aligned columns skip holes.
+pub fn World.each<L,T: std.Storable,P: Select<T,L>>(w: World<L>, p: P, visit: (move Entity,T) -> ()) {
+    let c = p.column(w.stores)
+    scan(c,w.slots.view_of(),w.owner,visit)
+}
+
+priv fn scan<T: std.Storable>(c: Column<T>,slots: [Slot],owner: Owner,visit: (move Entity,T) -> ()) {
+    if c.layout == .Generated {
+        let cols = c.fields.rows.view_of()
+        for j in 0..cols.slot.len() {
+            let i = cols.slot[j]
+            assert i < slots.len() && slots[i].live
+            pass(visit,Entity { owner, slot: i, generation: slots[i].generation },cols.value[j])
+        }
+        return
+    }
+    if c.layout == .Keyed {
+        let values = c.keyed.values_view()
+        for j in 0..values.len() {
+            let item = values[j]
+            let i = item.slot
+            assert i < slots.len() && slots[i].live
+            pass(visit,Entity { owner, slot: i, generation: slots[i].generation },item.value)
+        }
+        return
+    }
+    if c.layout == .Packed {
+        for j in 0..c.sparse.packed.len() {
+            let item = c.sparse.packed[j]
+            let i = item.slot
+            assert i < slots.len() && slots[i].live
+            pass(visit,Entity { owner, slot: i, generation: slots[i].generation },item.value)
+        }
+    } else {
+        for j in 0..c.direct.cells.len() {
+            if c.direct.cells[j].view_of() is .Some(v) {
+                let i = v.slot
+                assert i < slots.len() && slots[i].live
+                pass(visit,Entity { owner, slot: i, generation: slots[i].generation },v.value)
+            }
+        }
+    }
+}
+
+pub fn World.valid<L: Stores>(w: World<L>) -> bool {
+    if w.slots.len() > w.limit || w.pending.len() > w.limit { return false }
+    let free = Vec.filled(w.slots.len(),false)
+    for i in w.free {
+        if i >= w.slots.len() || w.slots[i].live || free[i] { return false }
+        free[i] = true
+    }
+    let live: Vec<bool> = []
+    for i in 0..w.slots.len() {
+        let s = w.slots[i]
+        if s.generation > w.last_generation { return false }
+        if (s.generation == 0) != (!s.live && !free[i]) { return false }
+        live.push(s.live)
+    }
+    w.stores.valid(live.view_of())
+}
+
+// Borrow through a named parameter so the inline visitor cannot retain an element view.
+priv fn pass<T: std.Storable>(f: (move Entity,T) -> (), id: Entity, value: T) {
+    f(move id,value)
+}

@@ -1,0 +1,52 @@
+namespace lab
+
+// Prove disjoint access for a statically known pair. These helpers belong to
+// the test and never expose store internals to a consumer.
+priv fn update_pair(mut amount: Cell<u64>, mut marked: Cell<bool>, tick: u64) {
+    amount.value += 1
+    marked.value = !marked.value
+    amount.tick = tick + 1
+    marked.tick = tick + 2
+}
+
+priv fn try_pair<N>(mut w: World<Link<u64,Link<bool,N>>>, id: Entity) -> bool {
+    if !w.alive(id) || w.tick > std.u64.MAX - 2 { return false }
+    if w.stores.column.layout != .Packed || w.stores.rest.column.layout != .Packed { return false }
+    let .Some(x) = w.stores.column.sparse.find(id.slot) else { return false }
+    let .Some(y) = w.stores.rest.column.sparse.find(id.slot) else { return false }
+    if w.stores.column.sparse.packed[x].value == std.u64.MAX { return false }
+    update_pair(mut w.stores.column.sparse.packed[x],mut w.stores.rest.column.sparse.packed[y],w.tick)
+    w.tick += 2
+    true
+}
+
+test "exclusive access to two known packed columns" {
+    let list: Link<u64,Link<bool,End>> = add(.Packed,add(.Packed,End {}))
+    let issuer = realm(1)?
+    defer finish(move issuer)
+    let w = open(mut issuer,move list,0,2)?
+    defer close(move w)
+    let a = Head {}
+    let b = Tail { path: a }
+    let left = w.spawn()?
+    let both = w.spawn()?
+    assert w.put(a,left,10) is .Ok(.None)
+    assert w.put(a,both,20) is .Ok(.None)
+    assert w.put(b,both,false) is .Ok(.None)
+    let start = w.version()
+    assert !try_pair(mut w,left) && w.version() == start
+    // The two values for 'both' occupy different dense indices.
+    assert try_pair(mut w,both) && w.version() == start + 2
+    assert w.changed(a,both,start) && w.changed(b,both,start)
+    assert w.get(a,left).cloned() == .Some(10)
+    assert w.get(a,both).cloned() == .Some(21)
+    assert w.get(b,both).cloned() == .Some(true)
+    assert w.despawn(left)
+    assert !try_pair(mut w,left) && try_pair(mut w,both)
+    assert w.get(a,both).cloned() == .Some(22)
+    assert w.get(b,both).cloned() == .Some(false)
+    w.tick = std.u64.MAX - 1
+    assert !try_pair(mut w,both) && w.version() == std.u64.MAX - 1
+    assert w.get(a,both).cloned() == .Some(22)
+    assert w.get(b,both).cloned() == .Some(false) && w.valid()
+}

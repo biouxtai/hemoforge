@@ -1,0 +1,4 @@
+namespace reject
+pub fn scratch() -> [u64] {
+    provide { std.mem.Arena } { std.slice.new(2,0) }
+}

@@ -1,0 +1,11 @@
+namespace rows
+
+/// Characterization of ADR 0001 when the caller violates its domain contract.
+test "reusing a domain aliases matching production handles" {
+    let a: hemoforge_ecs.World<u64,u64> = hemoforge_ecs.World.new(3,1,0)
+    let b: hemoforge_ecs.World<u64,u64> = hemoforge_ecs.World.new(3,1,0)
+    let x = a.spawn(12)?
+    let y = b.spawn(30)?
+    assert x == y
+    assert b.get(x) is .Some(v) && v == 30
+}
